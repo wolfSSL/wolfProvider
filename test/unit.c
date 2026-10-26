@@ -340,6 +340,7 @@ TEST_CASE test_case[] = {
 #ifndef WOLFSSL_AESGCM_STREAM
     TEST_DECL(test_aes_gcm_single_update, NULL),
 #endif
+    TEST_DECL(test_aes_aead_ctx_copy, NULL),
 #endif
 #ifdef WP_HAVE_AESCCM
     TEST_DECL(test_aes128_ccm, NULL),
