@@ -442,6 +442,10 @@ static wp_Ecc* wp_ecc_new(WOLFPROV_CTX *provCtx)
     wp_Ecc* ecc = NULL;
 
     if (wolfssl_prov_is_running()) {
+        /* Run the FIPS ECDSA self test once, under its lock, before
+         * wc_ecc_init_ex can start it lazily in several threads at once. */
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_ECDSA);
+
         ecc = (wp_Ecc*)OPENSSL_zalloc(sizeof(*ecc));
     }
     if (ecc != NULL) {
@@ -939,6 +943,7 @@ static const OSSL_PARAM *wp_ecc_gettable_params(WOLFPROV_CTX* provCtx)
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY, NULL, 0),
         OSSL_PARAM_BN(OSSL_PKEY_PARAM_EC_PUB_X, NULL, 0),
         OSSL_PARAM_BN(OSSL_PKEY_PARAM_EC_PUB_Y, NULL, 0),
+        OSSL_PARAM_BN(OSSL_PKEY_PARAM_EC_ORDER, NULL, 0),
         OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
         OSSL_PARAM_BN(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
         OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, NULL, 0),
@@ -1058,6 +1063,51 @@ static int wp_ecc_get_params_pub(wp_Ecc* ecc, OSSL_PARAM params[])
     return ok;
 }
 
+/* Put the order of the curve into the parameters when it is asked for.
+ * Returns 1 on success, 0 on failure. */
+static int wp_ecc_get_params_order(wp_Ecc* ecc, OSSL_PARAM params[])
+{
+    int ok = 1;
+    int idx;
+    const ecc_set_type* dp = NULL;
+    int orderInit = 0;
+    mp_int order;
+
+    WOLFPROV_ENTER(WP_LOG_COMP_ECC, "wp_ecc_get_params_order");
+
+    /* Only look up the curve when the order was asked for. */
+    if (OSSL_PARAM_locate(params, OSSL_PKEY_PARAM_EC_ORDER) != NULL) {
+        idx = wc_ecc_get_curve_idx(ecc->curveId);
+        if (idx >= 0) {
+            dp = wc_ecc_get_curve_params(idx);
+        }
+        if (dp == NULL) {
+            ok = 0;
+        }
+        if (ok) {
+            if (mp_init(&order) != MP_OKAY) {
+                ok = 0;
+            }
+            else {
+                orderInit = 1;
+            }
+        }
+        if (ok && (mp_read_radix(&order, dp->order, 16) != MP_OKAY)) {
+            ok = 0;
+        }
+        if (ok && (!wp_params_set_mp(params, OSSL_PKEY_PARAM_EC_ORDER, &order,
+                1))) {
+            ok = 0;
+        }
+        if (orderInit) {
+            mp_clear(&order);
+        }
+    }
+
+    WOLFPROV_LEAVE(WP_LOG_COMP_ECC, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
+    return ok;
+}
+
 /**
  * Get the ECC key parameters.
  *
@@ -1119,6 +1169,11 @@ static int wp_ecc_get_params(wp_Ecc* ecc, OSSL_PARAM params[])
     /* Public key */
     if (ok) {
         ok = wp_ecc_get_params_pub(ecc, params);
+    }
+    
+    /* Get order of the curve from the parameters */
+    if (ok && (!wp_ecc_get_params_order(ecc, params))) {
+        ok = 0;
     }
     if (ok && (!wp_params_set_mp(params, OSSL_PKEY_PARAM_PRIV_KEY,
 #if (!defined(HAVE_FIPS) || FIPS_VERSION_GE(5,3)) && LIBWOLFSSL_VERSION_HEX >= 0x05006002

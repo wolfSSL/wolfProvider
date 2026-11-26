@@ -602,6 +602,66 @@ int test_ecc_p256_get_params_stale_ret(void *data)
     EVP_PKEY_CTX_free(ctx);
     return err;
 }
+
+/* The order from wolfProvider must match the one from the OpenSSL default
+ * provider. xmlsec reads it to size ECDSA signatures in XML. */
+static int test_ecc_get_order_curve(const char* curve)
+{
+    int err = 0;
+    EVP_PKEY* wpKey = NULL;
+    EVP_PKEY* osslKey = NULL;
+    BIGNUM* wpOrder = NULL;
+    BIGNUM* osslOrder = NULL;
+
+    PRINT_MSG("Get the order of %s", curve);
+
+    wpKey = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "EC", curve);
+    osslKey = EVP_PKEY_Q_keygen(osslLibCtx, NULL, "EC", curve);
+    if ((wpKey == NULL) || (osslKey == NULL)) {
+        PRINT_ERR_MSG("Key generation failed for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(wpKey, OSSL_PKEY_PARAM_EC_ORDER,
+            &wpOrder) != 1)) {
+        PRINT_ERR_MSG("No order from wolfProvider for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(osslKey,
+            OSSL_PKEY_PARAM_EC_ORDER, &osslOrder) != 1)) {
+        PRINT_ERR_MSG("No order from OpenSSL for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (BN_cmp(wpOrder, osslOrder) != 0)) {
+        PRINT_ERR_MSG("Order differs from OpenSSL for %s", curve);
+        err = 1;
+    }
+
+    BN_free(osslOrder);
+    BN_free(wpOrder);
+    EVP_PKEY_free(osslKey);
+    EVP_PKEY_free(wpKey);
+    return err;
+}
+
+int test_ecc_get_order(void *data)
+{
+    int err = 0;
+
+    (void)data;
+
+    err = test_ecc_get_order_curve("P-256");
+#ifdef WP_HAVE_EC_P384
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-384");
+    }
+#endif
+#ifdef WP_HAVE_EC_P521
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-521");
+    }
+#endif
+    return err;
+}
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P384
