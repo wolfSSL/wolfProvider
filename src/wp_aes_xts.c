@@ -47,6 +47,8 @@ typedef struct wp_AesXtsCtx {
     unsigned int keySet:1;
     /** Tweak has been set. */
     unsigned int ivSet:1;
+    /** A complete data unit has been processed since the last init. */
+    unsigned int updated:1;
 
     /** Tweak for each data unit. wolfCrypt never advances it, so
      * IV == UPDATED_IV. */
@@ -380,6 +382,9 @@ static int wp_aes_xts_init(wp_AesXtsCtx *ctx, const unsigned char *key,
     if (ok) {
         ok = wp_aes_xts_set_ctx_params(ctx, params);
     }
+    if (ok) {
+        ctx->updated = 0;
+    }
 
     WOLFPROV_LEAVE(WP_LOG_COMP_AES, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
@@ -445,7 +450,7 @@ static int wp_aes_xts_update(wp_AesXtsCtx *ctx, unsigned char *out,
 
     WOLFPROV_ENTER(WP_LOG_COMP_AES, "wp_aes_xts_update");
 
-    if (!wolfssl_prov_is_running()) {
+    if (!wolfssl_prov_is_running() || ctx->updated) {
         ok = 0;
     }
     if (ok && (outSize < inLen)) {
@@ -476,6 +481,7 @@ static int wp_aes_xts_update(wp_AesXtsCtx *ctx, unsigned char *out,
         }
     }
     if (ok) {
+        ctx->updated = 1;
         *outLen = inLen;
     }
 
