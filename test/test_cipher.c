@@ -2332,9 +2332,19 @@ static int test_aes_xts_ctx_ex(OSSL_LIB_CTX *libCtx, const aes_xts_vec *v)
                   (EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, enc) != 1) ||
                   (EVP_CipherUpdate(ctx, buf, &outLen, buf,
                       sizeof(buf)) != 1) ||
-                  (EVP_CipherFinal_ex(ctx, buf + outLen, &fLen) != 1) ||
-                  (outLen != (int)sizeof(buf)) || (fLen != 0) ||
-                  (memcmp(buf, ref, sizeof(buf)) != 0);
+                  (outLen != (int)sizeof(buf));
+            if ((err == 0) && (libCtx == wpLibCtx)) {
+                int extraLen;
+
+                /* A second data call must fail until the next IV-only init. */
+                err = (EVP_CipherUpdate(ctx, buf, &extraLen, buf,
+                           sizeof(buf)) != 0) ||
+                      (EVP_Cipher(ctx, buf, buf, sizeof(buf)) != -1);
+            }
+            if (err == 0) {
+                err = (EVP_CipherFinal_ex(ctx, buf + outLen, &fLen) != 1) ||
+                      (fLen != 0) || (memcmp(buf, ref, sizeof(buf)) != 0);
+            }
         }
     }
 
