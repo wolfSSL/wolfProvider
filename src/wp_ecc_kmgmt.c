@@ -442,9 +442,11 @@ static wp_Ecc* wp_ecc_new(WOLFPROV_CTX *provCtx)
     wp_Ecc* ecc = NULL;
 
     if (wolfssl_prov_is_running()) {
+#ifdef WP_HAVE_ECDSA
         /* Run the FIPS ECDSA self test once, under its lock, before
          * wc_ecc_init_ex can start it lazily in several threads at once. */
         WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_ECDSA);
+#endif
 
         ecc = (wp_Ecc*)OPENSSL_zalloc(sizeof(*ecc));
     }

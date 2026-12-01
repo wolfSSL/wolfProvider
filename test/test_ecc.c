@@ -612,6 +612,9 @@ static int test_ecc_get_order_curve(const char* curve)
     EVP_PKEY* osslKey = NULL;
     BIGNUM* wpOrder = NULL;
     BIGNUM* osslOrder = NULL;
+    BIGNUM* bufOrder = NULL;
+    unsigned char buf[128];
+    OSSL_PARAM params[2];
 
     PRINT_MSG("Get the order of %s", curve);
 
@@ -635,7 +638,22 @@ static int test_ecc_get_order_curve(const char* curve)
         PRINT_ERR_MSG("Order differs from OpenSSL for %s", curve);
         err = 1;
     }
+    /* A larger buffer that was not cleared must still give the right order. */
+    if (err == 0) {
+        memset(buf, 0xff, sizeof(buf));
+        params[0] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_EC_ORDER, buf,
+            sizeof(buf));
+        params[1] = OSSL_PARAM_construct_end();
+        if ((EVP_PKEY_get_params(wpKey, params) != 1) ||
+                (OSSL_PARAM_get_BN(&params[0], &bufOrder) != 1) ||
+                (BN_cmp(bufOrder, osslOrder) != 0)) {
+            PRINT_ERR_MSG("Order wrong in a larger uncleared buffer for %s",
+                curve);
+            err = 1;
+        }
+    }
 
+    BN_free(bufOrder);
     BN_free(osslOrder);
     BN_free(wpOrder);
     EVP_PKEY_free(osslKey);
