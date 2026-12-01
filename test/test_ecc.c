@@ -33,9 +33,6 @@
 #ifndef WC_MIN_DIGEST_SIZE
 #define WC_MIN_DIGEST_SIZE 20
 #endif
-#ifndef WC_MIN_DIGEST_SIZE_FOR_SIGN
-#define WC_MIN_DIGEST_SIZE_FOR_SIGN WC_MIN_DIGEST_SIZE
-#endif
 
 #ifdef WP_HAVE_ECC
 
@@ -882,13 +879,7 @@ int test_ecdh_x25519_keygen(void *data)
 {
     (void)data;
 
-#ifdef WP_TEST_FIPS_V7
-    /* FIPS v7 allows X25519 only inside X25519MLKEM768. */
-    PRINT_MSG("FIPS v7 refuses a standalone X25519 derive.");
-    return test_ecdh_keygen(NID_undef, "X25519", 32) == 0;
-#else
     return test_ecdh_keygen(NID_undef, "X25519", 32);
-#endif
 }
 #endif /* WP_HAVE_X25519 */
 
@@ -1892,10 +1883,6 @@ int test_ecdsa_p192_pkey(void *data)
         PRINT_MSG("Verify with wolfprovider");
         err = test_pkey_verify_ecc(pkey, wpLibCtx, buf, sizeof(buf), ecdsaSig,
                                    ecdsaSigLen);
-#ifdef WP_TEST_FIPS_V7
-        PRINT_MSG("FIPS v7 refuses P-192 verify.");
-        err = err == 0;
-#endif
     }
     if (err == 0) {
         PRINT_MSG("Verify bad signature with wolfprovider");
@@ -1943,7 +1930,7 @@ int test_ecdsa_p224_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[64];
     size_t ecdsaSigLen;
-    unsigned char buf[32];
+    unsigned char buf[20];
     const unsigned char *p = ecc_key_der_224;
 
     (void)data;
@@ -1998,7 +1985,7 @@ int test_ecdsa_p256_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[80];
     size_t ecdsaSigLen;
-    unsigned char buf[32];
+    unsigned char buf[20];
     const unsigned char *p = ecc_key_der_256;
 
     (void)data;
@@ -2047,15 +2034,12 @@ int test_ecdsa_p256_pkey(void *data)
 /* Raw EVP_PKEY_verify must reject inputs below WC_MIN_DIGEST_SIZE. */
 int test_ecdsa_verify_undersized_hash(void *data)
 {
-    /* Verify tracks WC_MIN_DIGEST_SIZE (20, or 16 with MD5). Sign tracks
-     * WC_MIN_DIGEST_SIZE_FOR_SIGN, which FIPS 186-5 builds raise to 28. */
+    /* Boundaries track WC_MIN_DIGEST_SIZE so the assertions stay valid for
+     * whatever hash set the wolfSSL build enabled (typically 20 for SHA-1,
+     * but 16 when MD5 is on or 28+ in FIPS 186-5 builds). */
     static const size_t sizes[]      = { 0,
                                          WC_MIN_DIGEST_SIZE - 1,
                                          WC_MIN_DIGEST_SIZE,
-                                         WC_MAX_DIGEST_SIZE };
-    static const size_t signSizes[]  = { 0,
-                                         WC_MIN_DIGEST_SIZE_FOR_SIGN - 1,
-                                         WC_MIN_DIGEST_SIZE_FOR_SIGN,
                                          WC_MAX_DIGEST_SIZE };
     static const int    expectFail[] = { 1, 1, 0, 0 };
     int err;
@@ -2086,15 +2070,14 @@ int test_ecdsa_verify_undersized_hash(void *data)
         }
     }
 
-    /* Sign side: wolfProvider must refuse a raw input below the sign
-     * minimum. */
-    for (i = 0; (err == 0) && (i < sizeof(signSizes)/sizeof(signSizes[0]));
-            i++) {
+    /* Same minimum applies on the sign side: wolfProvider must refuse to
+     * produce a raw signature it would later refuse to verify. */
+    for (i = 0; (err == 0) && (i < sizeof(sizes)/sizeof(sizes[0])); i++) {
         int signErr;
-        PRINT_MSG("sign tbsLen=%zu", signSizes[i]);
+        PRINT_MSG("sign tbsLen=%zu", sizes[i]);
         ecdsaSigLen = sizeof(ecdsaSig);
-        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, signSizes[i],
-                                     ecdsaSig, &ecdsaSigLen);
+        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, sizes[i], ecdsaSig,
+                                     &ecdsaSigLen);
         err = (signErr != 0) != expectFail[i];
     }
 
@@ -2199,7 +2182,7 @@ int test_ecdsa_p384_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[120];
     size_t ecdsaSigLen;
-    unsigned char buf[32];
+    unsigned char buf[20];
     const unsigned char *p = ecc_key_der_384;
 
     (void)data;
@@ -2254,7 +2237,7 @@ int test_ecdsa_p521_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[163];
     size_t ecdsaSigLen;
-    unsigned char buf[32];
+    unsigned char buf[20];
     const unsigned char *p = ecc_key_der_521;
 
     (void)data;
@@ -2334,10 +2317,6 @@ int test_ecdsa_p192(void *data)
         PRINT_MSG("Verify with wolfprovider");
         err = test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), md, NULL,
                                 ecdsaSig, ecdsaSigLen, 0, 0);
-#ifdef WP_TEST_FIPS_V7
-        PRINT_MSG("FIPS v7 refuses P-192 verify.");
-        err = err == 0;
-#endif
     }
     if (err == 0) {
         PRINT_MSG("Verify bad signature with wolfprovider");
