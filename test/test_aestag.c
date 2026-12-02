@@ -19,6 +19,7 @@
  */
 
 #include "unit.h"
+#include <openssl/err.h>
 #include <wolfprovider/wp_wolfprov.h>
 
 #ifndef EVP_CCM_TLS_FIXED_IV_LEN
