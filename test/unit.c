@@ -1,6 +1,6 @@
 /* unit.c
  *
- * Copyright (C) 2006-2025 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfProvider.
  *
@@ -180,6 +180,12 @@ static int debug = 1;
 static unsigned long flags = 0;
 
 TEST_CASE test_case[] = {
+#ifdef WP_FIPS_DENY_LEGACY
+    /* Exercise the first fetch before another test constructs the methods. */
+    TEST_DECL(test_fips_legacy_algorithms, NULL),
+    TEST_DECL(test_fips_legacy_kdfs, NULL),
+    TEST_DECL(test_fips_legacy_key_decrypt, NULL),
+#endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
 #ifdef WP_HAVE_SHA1
@@ -314,6 +320,12 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_cts_one_block, NULL),
     TEST_DECL(test_aes128_cts_split_init, NULL),
     TEST_DECL(test_aes128_cts_one_block_split_init, NULL),
+#endif
+#ifdef WP_HAVE_AESXTS
+    TEST_DECL(test_aes_xts, NULL),
+    TEST_DECL(test_aes_xts_limits, NULL),
+    TEST_DECL(test_aes_xts_ctx, NULL),
+    TEST_DECL(test_aes_xts_params, NULL),
 #endif
     TEST_DECL(test_cipher_null_zero, NULL),
 #ifdef WP_HAVE_AESGCM
@@ -475,6 +487,7 @@ TEST_CASE test_case[] = {
     #ifdef WP_HAVE_ECKEYGEN
         TEST_DECL(test_eckeygen_p256, NULL),
         TEST_DECL(test_ecc_p256_get_params_stale_ret, NULL),
+        TEST_DECL(test_ecc_get_order, NULL),
     #endif
     #ifdef WP_HAVE_ECDH
     #ifdef WP_HAVE_ECKEYGEN
@@ -606,6 +619,7 @@ TEST_CASE test_case[] = {
 #endif
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+    TEST_DECL(test_ecx_default_digest, NULL),
     TEST_DECL(test_ecx_encoder_import_object, NULL),
 #endif
 
@@ -645,6 +659,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mlkem_decap_wrong_key, NULL),
     TEST_DECL(test_mlkem_dup, NULL),
     TEST_DECL(test_mlkem_match, NULL),
+    TEST_DECL(test_mlkem_cross_provider_raw, NULL),
     TEST_DECL(test_mlkem_decap_size_query, NULL),
     TEST_DECL(test_mlkem_get_params, NULL),
     TEST_DECL(test_mlkem_import_mismatched_pubpriv, NULL),
@@ -675,6 +690,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mldsa_encode_decode, NULL),
     TEST_DECL(test_mldsa_x509_sign_verify, NULL),
     TEST_DECL(test_mldsa_encoder_import_object, NULL),
+    TEST_DECL(test_mldsa_cross_provider_raw, NULL),
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

@@ -1,12 +1,18 @@
-name: PR OSP (label-selected)
+name: PR OSP (label-selected, network)
 
 # Run any nightly OSP / sweep job on a PR by adding a label. Add
 # `ci:<name>` (e.g. ci:hostap) to run that job, or `ci:all` for the
-# whole set. Add several at once and they all run in ONE workflow run:
+# whole set. Add several at once and they run in ONE run per file:
 # the burst of label events collapses (cancel-in-progress) to a single
 # run whose select reads every current ci:* label. Re-add a label to
 # re-run after a push. workflow_dispatch `jobs` input is the off-PR
 # equivalent (space list, or "all").
+#
+# GitHub caps one workflow file at 50 referenced workflows, nested calls
+# included, so the jobs are split across pr-osp-select-network.yml,
+# pr-osp-select-auth-crypto.yml and pr-osp-select-validation.yml, by
+# their section in .github/workflows/README.md. Every label triggers
+# all three files.
 
 on:
   pull_request:
@@ -24,7 +30,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: pr-osp-select-${{ github.ref }}
+  group: pr-osp-select-network-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -59,14 +65,6 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' curl ')
     uses: ./.github/workflows/curl.yml
-  debian-package:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' debian-package ')
-    uses: ./.github/workflows/debian-package.yml
-  git-ssh-dr:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' git-ssh-dr ')
-    uses: ./.github/workflows/git-ssh-dr.yml
   grpc:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' grpc ')
@@ -79,30 +77,10 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' iperf ')
     uses: ./.github/workflows/iperf.yml
-  krb5:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' krb5 ')
-    uses: ./.github/workflows/krb5.yml
-  libacvp-pqc:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libacvp-pqc ')
-    uses: ./.github/workflows/libacvp-pqc.yml
-  libcryptsetup:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libcryptsetup ')
-    uses: ./.github/workflows/libcryptsetup.yml
   libeac3:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libeac3 ')
     uses: ./.github/workflows/libeac3.yml
-  libfido2:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libfido2 ')
-    uses: ./.github/workflows/libfido2.yml
-  libhashkit2:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libhashkit2 ')
-    uses: ./.github/workflows/libhashkit2.yml
   libnice:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libnice ')
@@ -119,14 +97,14 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libssh2 ')
     uses: ./.github/workflows/libssh2.yml
-  libtss2:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libtss2 ')
-    uses: ./.github/workflows/libtss2.yml
   libwebsockets:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libwebsockets ')
     uses: ./.github/workflows/libwebsockets.yml
+  mosquitto:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' mosquitto ')
+    uses: ./.github/workflows/mosquitto.yml
   net-snmp:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' net-snmp ')
@@ -139,30 +117,14 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' nginx-pqc ')
     uses: ./.github/workflows/nginx-pqc.yml
-  openldap:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openldap ')
-    uses: ./.github/workflows/openldap.yml
-  opensc:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' opensc ')
-    uses: ./.github/workflows/opensc.yml
   openssh:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openssh ')
     uses: ./.github/workflows/openssh.yml
-  openssl-version:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openssl-version ')
-    uses: ./.github/workflows/openssl-version.yml
   openvpn:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openvpn ')
     uses: ./.github/workflows/openvpn.yml
-  pam-pkcs11:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' pam-pkcs11 ')
-    uses: ./.github/workflows/pam-pkcs11.yml
   ppp:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' ppp ')
@@ -183,18 +145,6 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' socat ')
     uses: ./.github/workflows/socat.yml
-  sscep:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' sscep ')
-    uses: ./.github/workflows/sscep.yml
-  sssd:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' sssd ')
-    uses: ./.github/workflows/sssd.yml
-  static-analysis:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' static-analysis ')
-    uses: ./.github/workflows/static-analysis.yml
   stunnel:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' stunnel ')
@@ -211,10 +161,6 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' tnftp ')
     uses: ./.github/workflows/tnftp.yml
-  tpm2-tools:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' tpm2-tools ')
-    uses: ./.github/workflows/tpm2-tools.yml
   x11vnc:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' x11vnc ')
@@ -223,19 +169,3 @@ jobs:
     needs: select
     if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' xmlsec ')
     uses: ./.github/workflows/xmlsec.yml
-  multi-compiler:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' multi-compiler ')
-    uses: ./.github/workflows/nightly-multi-compiler.yml
-  musl:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' musl ')
-    uses: ./.github/workflows/musl.yml
-  fips-ready:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' fips-ready ')
-    uses: ./.github/workflows/nightly-fips-ready.yml
-  perf:
-    needs: select
-    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' perf ')
-    uses: ./.github/workflows/perf-regression.yml
