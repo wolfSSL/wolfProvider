@@ -1,6 +1,6 @@
 /* unit.h
  *
- * Copyright (C) 2006-2025 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfProvider.
  *
@@ -78,8 +78,8 @@
 
 
 #ifdef TEST_MULTITHREADED
-#define PRINT_MSG(str)
-#define PRINT_ERR_MSG(str)
+#define PRINT_MSG(...)
+#define PRINT_ERR_MSG(...)
 #else
 #define PRINT_MSG(str, ...)     printf("MSG: " str "\n", ##__VA_ARGS__)
 #define PRINT_ERR_MSG(str, ...) printf("ERR: " str "\n", ##__VA_ARGS__)
@@ -117,6 +117,9 @@ typedef struct TEST_CASE {
 
 int test_logging(void *data);
 int test_ct_masks(void *data);
+int test_fips_legacy_algorithms(void *data);
+int test_fips_legacy_kdfs(void *data);
+int test_fips_legacy_key_decrypt(void *data);
 
 #define WP_VALGRIND_TEST 0x1
 
@@ -330,6 +333,15 @@ int test_aes128_cts_one_block_split_init(void *data);
 
 #endif
 
+#ifdef WP_HAVE_AESXTS
+
+int test_aes_xts(void *data);
+int test_aes_xts_limits(void *data);
+int test_aes_xts_ctx(void *data);
+int test_aes_xts_params(void *data);
+
+#endif
+
 #ifdef WP_HAVE_RANDOM
 
 int test_random(void *data);
@@ -472,6 +484,7 @@ int test_eckeygen_p224(void *data);
 #ifdef WP_HAVE_EC_P256
 int test_eckeygen_p256(void *data);
 int test_ecc_p256_get_params_stale_ret(void *data);
+int test_ecc_get_order(void *data);
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P384
@@ -643,6 +656,7 @@ int test_ecx_x_security_bits(void *data);
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+int test_ecx_default_digest(void *data);
 int test_ecx_encoder_import_object(void *data);
 #endif
 
@@ -683,6 +697,7 @@ int test_mlkem_decap_tampered_ct(void *data);
 int test_mlkem_decap_wrong_key(void *data);
 int test_mlkem_dup(void *data);
 int test_mlkem_match(void *data);
+int test_mlkem_cross_provider_raw(void *data);
 int test_mlkem_decap_size_query(void *data);
 int test_mlkem_get_params(void *data);
 int test_mlkem_import_mismatched_pubpriv(void *data);
@@ -713,6 +728,7 @@ int test_mldsa_reinit_null_key(void *data);
 int test_mldsa_encode_decode(void *data);
 int test_mldsa_x509_sign_verify(void *data);
 int test_mldsa_encoder_import_object(void *data);
+int test_mldsa_cross_provider_raw(void *data);
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

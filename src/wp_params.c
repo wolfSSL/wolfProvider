@@ -661,8 +661,17 @@ int wp_params_set_mp(OSSL_PARAM params[], const char* key, mp_int* mp,
             if (p->data_size < outLen) {
                 ok = 0;
             }
-            if (ok && !wp_mp_to_unsigned_bin_le(mp, p->data, outLen)) {
-                ok = 0;
+            if (ok) {
+                /* Clear the whole buffer, it is read in full as the number.
+                 * Big endian places the number at the end. */
+                unsigned char* out = (unsigned char*)p->data;
+                XMEMSET(out, 0, p->data_size);
+#ifndef LITTLE_ENDIAN_ORDER
+                out += p->data_size - outLen;
+#endif
+                if (!wp_mp_to_unsigned_bin_le(mp, out, outLen)) {
+                    ok = 0;
+                }
             }
         }
         p->return_size = outLen;

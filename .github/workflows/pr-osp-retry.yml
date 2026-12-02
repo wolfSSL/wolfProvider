@@ -4,7 +4,10 @@ name: PR OSP retry
 
 on:
   workflow_run:
-    workflows: ["PR OSP (label-selected)"]
+    workflows:
+      - "PR OSP (label-selected, network)"
+      - "PR OSP (label-selected, auth-crypto)"
+      - "PR OSP (label-selected, validation)"
     types: [completed]
 
 permissions:
@@ -28,10 +31,12 @@ jobs:
           WF_PATH: ${{ github.event.workflow_run.path }}
         run: |
           # A fork controls both the workflow name and a new file's path, so pin the path.
-          if [ "$WF_PATH" != ".github/workflows/pr-osp-select.yml" ]; then
-            echo "::error::untrusted triggering workflow: $WF_PATH"
-            exit 1
-          fi
+          case "$WF_PATH" in
+            .github/workflows/pr-osp-select-network.yml) ;;
+            .github/workflows/pr-osp-select-auth-crypto.yml) ;;
+            .github/workflows/pr-osp-select-validation.yml) ;;
+            *) echo "::error::untrusted triggering workflow: $WF_PATH"; exit 1 ;;
+          esac
           # Distinguish "not a collaborator" (404) from an API failure; never conflate them.
           if ! body=$(gh api "/repos/$REPO/collaborators/$ACTOR/permission" 2>&1); then
             case "$body" in
