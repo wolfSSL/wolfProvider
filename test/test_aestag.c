@@ -2650,6 +2650,12 @@ int test_aes_gcm_single_update(void *data)
 
 #endif /* !WOLFSSL_AESGCM_STREAM */
 
+#endif /* WP_HAVE_AESGCM */
+
+#if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
+static const unsigned char aead_copy_iv[12] = { 1, 2, 3 };
+static const unsigned char aead_copy_aad[] = "aad";
+
 static EVP_CIPHER_CTX *aead_base(EVP_CIPHER *cipher, int enc, int ccm,
     const unsigned char *key)
 {
@@ -2671,17 +2677,16 @@ static EVP_CIPHER_CTX *aead_base(EVP_CIPHER *cipher, int enc, int ccm,
 static int aead_copy_op(EVP_CIPHER_CTX *base, int copy, int enc, int ccm,
     int len, const unsigned char *in, unsigned char *out, unsigned char *tag)
 {
-    static const unsigned char iv[12] = { 1, 2, 3 };
-    static const unsigned char aad[] = "aad";
     EVP_CIPHER_CTX *ctx = copy ? EVP_CIPHER_CTX_new() : base;
     int n = 0, fin, err;
 
     err = ctx == NULL || (copy && EVP_CIPHER_CTX_copy(ctx, base) != 1) ||
-        EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, enc) != 1 ||
+        EVP_CipherInit_ex(ctx, NULL, NULL, NULL, aead_copy_iv, enc) != 1 ||
         (!enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
             tag) != 1) ||
         (ccm && EVP_CipherUpdate(ctx, NULL, &n, NULL, len) != 1) ||
-        (len > 0 && (EVP_CipherUpdate(ctx, NULL, &n, aad, sizeof(aad)) != 1 ||
+        (len > 0 && (EVP_CipherUpdate(ctx, NULL, &n, aead_copy_aad,
+            sizeof(aead_copy_aad)) != 1 ||
             EVP_CipherUpdate(ctx, out, &n, in, len) != 1 || n != len)) ||
         EVP_CipherFinal_ex(ctx, out + n, &fin) != 1 ||
         (enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag) != 1);
@@ -2691,9 +2696,61 @@ static int aead_copy_op(EVP_CIPHER_CTX *base, int copy, int enc, int ccm,
     return err;
 }
 
+static int aead_copy_after_update(EVP_CIPHER *cipher, EVP_CIPHER *refCipher,
+    int ccm, int prefixLen, int expectCopy)
+{
+    static const unsigned char key[32] = { 4, 5, 6 };
+    unsigned char pt[32] = { 7, 8, 9 };
+    unsigned char ct[32], refCt[32], tag[16], refTag[16];
+    EVP_CIPHER_CTX *ctx[2] = { aead_base(cipher, 1, ccm, key),
+        EVP_CIPHER_CTX_new() };
+    int len = 0, finalLen, i;
+    int err = (ctx[0] == NULL) || (ctx[1] == NULL) ||
+        (EVP_EncryptInit_ex(ctx[0], NULL, NULL, NULL, aead_copy_iv) != 1) ||
+        (ccm && EVP_EncryptUpdate(ctx[0], NULL, &len, NULL, sizeof(pt)) != 1) ||
+        (EVP_EncryptUpdate(ctx[0], NULL, &len, aead_copy_aad,
+            sizeof(aead_copy_aad)) != 1);
+
+    if (!err && (prefixLen != 0)) {
+        err = (EVP_EncryptUpdate(ctx[0], ct, &len, pt, prefixLen) != 1) ||
+            (len != prefixLen);
+    }
+    if (!err) {
+        err = (EVP_CIPHER_CTX_copy(ctx[1], ctx[0]) == 1) != expectCopy;
+        if (!expectCopy) {
+            ERR_clear_error();
+        }
+    }
+    for (i = 0; !err && (i < 1 + expectCopy); i++) {
+        EVP_CIPHER_CTX *ref = aead_base(refCipher, 1, ccm, key);
+
+        /* Each branch finishes with a different payload suffix. */
+        pt[prefixLen] ^= 0x01;
+        err = aead_copy_op(ref, 0, 1, ccm, sizeof(pt), pt, refCt, refTag) ||
+            (EVP_EncryptUpdate(ctx[i], ct + prefixLen, &len, pt + prefixLen,
+                (int)sizeof(pt) - prefixLen) != 1) ||
+            (len != (int)sizeof(pt) - prefixLen) ||
+            (EVP_EncryptFinal_ex(ctx[i], ct + sizeof(ct), &finalLen) != 1) ||
+            (finalLen != 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx[i], EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) != 1) ||
+            (memcmp(ct, refCt, sizeof(ct)) != 0) ||
+            (memcmp(tag, refTag, sizeof(tag)) != 0);
+        EVP_CIPHER_CTX_free(ref);
+        EVP_CIPHER_CTX_free(ctx[i]);
+        ctx[i] = NULL;
+    }
+    EVP_CIPHER_CTX_free(ctx[0]);
+    EVP_CIPHER_CTX_free(ctx[1]);
+    return err;
+}
+
 int test_aes_aead_ctx_copy(void *data)
 {
-    static const char *names[] = { "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
+    static const char *names[] = {
+#ifdef WP_HAVE_AESGCM
+        "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
+#endif
 #ifdef WP_HAVE_AESCCM
         "AES-128-CCM", "AES-192-CCM", "AES-256-CCM",
 #endif
@@ -2726,6 +2783,23 @@ int test_aes_aead_ctx_copy(void *data)
                 memcmp(dec, pt, len) != 0;
             EVP_CIPHER_CTX_free(ref);
         }
+        if (!err && ccm) {
+            PRINT_MSG("%s: copy after cached AAD", names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 1, 0, 1);
+        }
+#ifdef WP_HAVE_AESGCM
+        if (!err && !ccm) {
+#ifndef WOLFSSL_AESGCM_STREAM
+            PRINT_MSG("%s: copy after cached AAD and after partial payload",
+                names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 0, 0, 1) ||
+                aead_copy_after_update(cipher[1], cipher[0], 0, 16, 1);
+#else
+            PRINT_MSG("%s: reject copy after streaming starts", names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 0, 16, 0);
+#endif
+        }
+#endif
         EVP_CIPHER_CTX_free(base[0]);
         EVP_CIPHER_CTX_free(base[1]);
         EVP_CIPHER_free(cipher[0]);
@@ -2734,7 +2808,7 @@ int test_aes_aead_ctx_copy(void *data)
     return err;
 }
 
-#endif /* WP_HAVE_AESGCM */
+#endif /* WP_HAVE_AESGCM || WP_HAVE_AESCCM */
 
 /******************************************************************************/
 

@@ -304,9 +304,11 @@ int test_aes_gcm_final_no_update_no_iv(void *data);
 #ifndef WOLFSSL_AESGCM_STREAM
 int test_aes_gcm_single_update(void *data);
 #endif
-int test_aes_aead_ctx_copy(void *data);
-
 #endif /* WP_HAVE_AESGCM */
+
+#if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
+int test_aes_aead_ctx_copy(void *data);
+#endif
 
 #ifdef WP_HAVE_AESCCM
 
