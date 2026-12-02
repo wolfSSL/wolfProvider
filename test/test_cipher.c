@@ -19,6 +19,7 @@
  */
 
 #include "unit.h"
+#include <openssl/err.h>
 
 #ifdef HAVE_AES_KEYWRAP
 int test_aes_wrap_size_query(void *data)
