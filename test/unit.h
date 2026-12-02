@@ -483,6 +483,7 @@ int test_eckeygen_p224(void *data);
 #ifdef WP_HAVE_EC_P256
 int test_eckeygen_p256(void *data);
 int test_ecc_p256_get_params_stale_ret(void *data);
+int test_ecc_get_order(void *data);
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P384

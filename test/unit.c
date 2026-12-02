@@ -487,6 +487,7 @@ TEST_CASE test_case[] = {
     #ifdef WP_HAVE_ECKEYGEN
         TEST_DECL(test_eckeygen_p256, NULL),
         TEST_DECL(test_ecc_p256_get_params_stale_ret, NULL),
+        TEST_DECL(test_ecc_get_order, NULL),
     #endif
     #ifdef WP_HAVE_ECDH
     #ifdef WP_HAVE_ECKEYGEN
