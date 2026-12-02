@@ -1,0 +1,103 @@
+name: PR OSP (label-selected, auth-crypto)
+
+# Run any nightly OSP / sweep job on a PR by adding a label. Add
+# `ci:<name>` (e.g. ci:hostap) to run that job, or `ci:all` for the
+# whole set. Add several at once and they run in ONE run per file:
+# the burst of label events collapses (cancel-in-progress) to a single
+# run whose select reads every current ci:* label. Re-add a label to
+# re-run after a push. workflow_dispatch `jobs` input is the off-PR
+# equivalent (space list, or "all").
+#
+# GitHub caps one workflow file at 50 referenced workflows, nested calls
+# included, so the jobs are split across pr-osp-select-network.yml,
+# pr-osp-select-auth-crypto.yml and pr-osp-select-validation.yml, by
+# their section in .github/workflows/README.md. Every label triggers
+# all three files.
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "space-separated job names, or 'all'"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  actions: read
+
+concurrency:
+  group: pr-osp-select-auth-crypto-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.p.outputs.run }}
+    steps:
+      - id: p
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          DISPATCH: ${{ github.event.inputs.jobs }}
+        run: |
+          sel=""
+          for l in $LABELS; do
+            case "$l" in
+              ci:*) sel="$sel ${l#ci:}" ;;
+            esac
+          done
+          [ -n "$DISPATCH" ] && sel="$sel $DISPATCH"
+          echo "run= $sel " >> "$GITHUB_OUTPUT"
+
+  git-ssh-dr:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' git-ssh-dr ')
+    uses: ./.github/workflows/git-ssh-dr.yml
+  krb5:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' krb5 ')
+    uses: ./.github/workflows/krb5.yml
+  libcryptsetup:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libcryptsetup ')
+    uses: ./.github/workflows/libcryptsetup.yml
+  libfido2:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libfido2 ')
+    uses: ./.github/workflows/libfido2.yml
+  libhashkit2:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libhashkit2 ')
+    uses: ./.github/workflows/libhashkit2.yml
+  libtss2:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libtss2 ')
+    uses: ./.github/workflows/libtss2.yml
+  openldap:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openldap ')
+    uses: ./.github/workflows/openldap.yml
+  opensc:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' opensc ')
+    uses: ./.github/workflows/opensc.yml
+  pam-pkcs11:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' pam-pkcs11 ')
+    uses: ./.github/workflows/pam-pkcs11.yml
+  sscep:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' sscep ')
+    uses: ./.github/workflows/sscep.yml
+  sssd:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' sssd ')
+    uses: ./.github/workflows/sssd.yml
+  tpm2-tools:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' tpm2-tools ')
+    uses: ./.github/workflows/tpm2-tools.yml
