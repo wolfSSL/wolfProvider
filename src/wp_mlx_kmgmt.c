@@ -110,7 +110,10 @@ struct wp_Mlx {
     const wp_MlxData* data;
 
 #ifndef WP_SINGLE_THREADED
-    /** Mutex for reference count updating. */
+    /** Mutex for reference count updating and for wolfCrypt calls on a key
+     * other contexts may share (encapsulate, decapsulate, encode for export,
+     * dup and match): MlKemKey holds SHA-3/SHAKE state those calls update.
+     * Import and keygen run before the key is shared and do not take it. */
     wolfSSL_Mutex mutex;
 #endif
     /** Count of references to this object. */
@@ -153,6 +156,27 @@ typedef struct wp_MlxGenCtx {
 void* wp_mlx_get_mlkem_key(wp_Mlx* mlx)
 {
     return &mlx->mlkem;
+}
+
+/**
+ * Get the mutex from the hybrid object.
+ *
+ * Hold it around wolfCrypt calls on a key that other contexts may share.
+ * MlKemKey carries SHA-3/SHAKE state that encapsulation, decapsulation and
+ * encoding update, and OpenSSL lets one key be used by several threads at
+ * once. Import and keygen run before the key is shared and do not take it.
+ *
+ * @param [in] mlx  Hybrid key object.
+ * @return  Pointer to wolfSSL mutex object, NULL in single-threaded builds.
+ */
+wolfSSL_Mutex* wp_mlx_get_mutex(wp_Mlx* mlx)
+{
+#ifndef WP_SINGLE_THREADED
+    return &mlx->mutex;
+#else
+    (void)mlx;
+    return NULL;
+#endif
 }
 
 /**
@@ -425,6 +449,65 @@ static int wp_mlx_classical_export_priv(wp_Mlx* mlx, unsigned char* out,
 }
 
 /**
+ * Read both halves of the public key of a possibly shared hybrid key object.
+ *
+ * Holds the key mutex across both halves: encoding updates the ML-KEM key's
+ * hash state and flags, and an X25519 key imported from its private key alone
+ * derives and stores its public half on first export.
+ *
+ * @param [in]      mlx           Hybrid key object.
+ * @param [out]     mlkemOut      Buffer of mlkemPubSize bytes.
+ * @param [out]     classicalOut  Buffer for the classical public key.
+ * @param [in, out] classicalLen  On in, buffer size; on out, bytes written.
+ * @return  0 on success, negative on failure.
+ */
+static int wp_mlx_read_pub(const wp_Mlx* mlx, unsigned char* mlkemOut,
+    unsigned char* classicalOut, word32* classicalLen)
+{
+    wp_Mlx* key = (wp_Mlx*)mlx;
+    int rc = BAD_MUTEX_E;
+
+    if (wp_lock(wp_mlx_get_mutex(key)) == 1) {
+        rc = wc_MlKemKey_EncodePublicKey(&key->mlkem, mlkemOut,
+            key->data->mlkemPubSize);
+        if (rc == 0) {
+            rc = wp_mlx_classical_export_pub(key, classicalOut, classicalLen);
+        }
+        wp_unlock(wp_mlx_get_mutex(key));
+    }
+    return rc;
+}
+
+/**
+ * Read both halves of the private key of a possibly shared hybrid key object.
+ *
+ * Holds the key mutex across both: encoding the ML-KEM private key also
+ * encodes the public key, which updates the key's hash state and flags.
+ *
+ * @param [in]      mlx           Hybrid key object.
+ * @param [out]     mlkemOut      Buffer of mlkemPrivSize bytes.
+ * @param [out]     classicalOut  Buffer for the classical private key.
+ * @param [in, out] classicalLen  On in, buffer size; on out, bytes written.
+ * @return  0 on success, negative on failure.
+ */
+static int wp_mlx_read_priv(const wp_Mlx* mlx, unsigned char* mlkemOut,
+    unsigned char* classicalOut, word32* classicalLen)
+{
+    wp_Mlx* key = (wp_Mlx*)mlx;
+    int rc = BAD_MUTEX_E;
+
+    if (wp_lock(wp_mlx_get_mutex(key)) == 1) {
+        rc = wc_MlKemKey_EncodePrivateKey(&key->mlkem, mlkemOut,
+            key->data->mlkemPrivSize);
+        if (rc == 0) {
+            rc = wp_mlx_classical_export_priv(key, classicalOut, classicalLen);
+        }
+        wp_unlock(wp_mlx_get_mutex(key));
+    }
+    return rc;
+}
+
+/**
  * Duplicate hybrid key object.
  *
  * @param [in] src        Source hybrid key object.
@@ -439,6 +522,7 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
     unsigned char* cPubBuf = NULL;
     unsigned char* cPrivBuf = NULL;
     word32 len;
+    word32 cLen;
     int rc;
     int ok = 1;
     int dupPub;
@@ -464,8 +548,8 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
             ok = 0;
         }
         if (ok) {
-            rc = wc_MlKemKey_EncodePublicKey((MlKemKey*)&src->mlkem, mPubBuf,
-                len);
+            cLen = src->data->classicalPubSize;
+            rc = wp_mlx_read_pub(src, mPubBuf, cPubBuf, &cLen);
             if (rc != 0) {
                 ok = 0;
             }
@@ -477,14 +561,7 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
             }
         }
         if (ok) {
-            len = src->data->classicalPubSize;
-            rc = wp_mlx_classical_export_pub((wp_Mlx*)src, cPubBuf, &len);
-            if (rc != 0) {
-                ok = 0;
-            }
-        }
-        if (ok) {
-            rc = wp_mlx_classical_import_pub(dst, cPubBuf, len);
+            rc = wp_mlx_classical_import_pub(dst, cPubBuf, cLen);
             if (rc != 0) {
                 ok = 0;
             }
@@ -502,8 +579,8 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
             ok = 0;
         }
         if (ok) {
-            rc = wc_MlKemKey_EncodePrivateKey((MlKemKey*)&src->mlkem, mPrivBuf,
-                len);
+            cLen = src->data->classicalPrivSize;
+            rc = wp_mlx_read_priv(src, mPrivBuf, cPrivBuf, &cLen);
             if (rc != 0) {
                 ok = 0;
             }
@@ -515,19 +592,12 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
             }
         }
         if (ok) {
-            len = src->data->classicalPrivSize;
-            rc = wp_mlx_classical_export_priv((wp_Mlx*)src, cPrivBuf, &len);
-            if (rc != 0) {
-                ok = 0;
-            }
-        }
-        if (ok) {
             if (src->data->classicalType == WP_MLX_CLASSICAL_X25519) {
-                rc = wc_curve25519_import_private_ex(cPrivBuf, len,
+                rc = wc_curve25519_import_private_ex(cPrivBuf, cLen,
                     &dst->classical.x25519, EC25519_LITTLE_ENDIAN);
             }
             else {
-                rc = wc_ecc_import_private_key_ex(cPrivBuf, len, NULL, 0,
+                rc = wc_ecc_import_private_key_ex(cPrivBuf, cLen, NULL, 0,
                     &dst->classical.ecc, src->data->curveId);
                 if (rc == 0) {
                     rc = wc_ecc_make_pub(&dst->classical.ecc, NULL);
@@ -633,33 +703,20 @@ static int wp_mlx_match(const wp_Mlx* a, const wp_Mlx* b, int selection)
         if ((bufA == NULL) || (bufB == NULL)) {
             ok = 0;
         }
+        /* Each key is read under its own mutex, one at a time. */
         if (ok) {
-            lenA = a->data->mlkemPubSize;
-            rc = wc_MlKemKey_EncodePublicKey((MlKemKey*)&a->mlkem, bufA, lenA);
-            if (rc == 0) {
-                rc = wc_MlKemKey_EncodePublicKey((MlKemKey*)&b->mlkem, bufB,
-                    lenA);
-            }
-            if (rc != 0) {
-                ok = 0;
-            }
-        }
-        if (ok && (XMEMCMP(bufA, bufB, lenA) != 0)) {
-            ok = 0;
-        }
-        if (ok) {
+            word32 mlkemSz = a->data->mlkemPubSize;
+
             lenA = a->data->classicalPubSize;
             lenB = b->data->classicalPubSize;
-            rc = wp_mlx_classical_export_pub((wp_Mlx*)a, bufA, &lenA);
+            rc = wp_mlx_read_pub(a, bufA, bufA + mlkemSz, &lenA);
             if (rc == 0) {
-                rc = wp_mlx_classical_export_pub((wp_Mlx*)b, bufB, &lenB);
+                rc = wp_mlx_read_pub(b, bufB, bufB + mlkemSz, &lenB);
             }
-            if (rc != 0) {
+            if ((rc != 0) || (lenA != lenB) ||
+                    (XMEMCMP(bufA, bufB, mlkemSz + lenA) != 0)) {
                 ok = 0;
             }
-        }
-        if (ok && ((lenA != lenB) || (XMEMCMP(bufA, bufB, lenA) != 0))) {
-            ok = 0;
         }
         OPENSSL_free(bufA);
         OPENSSL_free(bufB);
@@ -910,12 +967,8 @@ static int wp_mlx_encode_pub(wp_Mlx* mlx, unsigned char* out)
     size_t mlkemOff = (size_t)slot * mlx->data->classicalPubSize;
     size_t classicalOff = (size_t)(1 - slot) * mlx->data->mlkemPubSize;
 
-    rc = wc_MlKemKey_EncodePublicKey(&mlx->mlkem, out + mlkemOff,
-        mlx->data->mlkemPubSize);
-    if (rc == 0) {
-        len = mlx->data->classicalPubSize;
-        rc = wp_mlx_classical_export_pub(mlx, out + classicalOff, &len);
-    }
+    len = mlx->data->classicalPubSize;
+    rc = wp_mlx_read_pub(mlx, out + mlkemOff, out + classicalOff, &len);
     return rc;
 }
 
@@ -934,12 +987,8 @@ static int wp_mlx_encode_priv(wp_Mlx* mlx, unsigned char* out)
     size_t mlkemOff = (size_t)slot * mlx->data->classicalPrivSize;
     size_t classicalOff = (size_t)(1 - slot) * mlx->data->mlkemPrivSize;
 
-    rc = wc_MlKemKey_EncodePrivateKey(&mlx->mlkem, out + mlkemOff,
-        mlx->data->mlkemPrivSize);
-    if (rc == 0) {
-        len = mlx->data->classicalPrivSize;
-        rc = wp_mlx_classical_export_priv(mlx, out + classicalOff, &len);
-    }
+    len = mlx->data->classicalPrivSize;
+    rc = wp_mlx_read_priv(mlx, out + mlkemOff, out + classicalOff, &len);
     return rc;
 }
 

@@ -712,6 +712,8 @@ int test_mlkem_get_params(void *data);
 int test_mlkem_import_mismatched_pubpriv(void *data);
 int test_mlx_encap_decap(void *data);
 int test_mlx_dup(void *data);
+int test_mlx_match(void *data);
+int test_mlkem_concurrent_ops(void *data);
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -738,6 +740,7 @@ int test_mldsa_encode_decode(void *data);
 int test_mldsa_x509_sign_verify(void *data);
 int test_mldsa_encoder_import_object(void *data);
 int test_mldsa_cross_provider_raw(void *data);
+int test_mldsa_concurrent_ops(void *data);
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

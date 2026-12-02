@@ -65,7 +65,8 @@ struct wp_MlDsa {
     const wp_MlDsaData* data;
 
 #ifndef WP_SINGLE_THREADED
-    /** Mutex for reference count updating. */
+    /** Mutex for reference count updating and for signing and verifying:
+     * wc_MlDsaKey holds SHAKE state that those operations update. */
     wolfSSL_Mutex mutex;
 #endif
     /** Count of references to this object. */
@@ -174,6 +175,26 @@ int wp_mldsa_up_ref(wp_MlDsa* mldsa)
 void* wp_mldsa_get_key(wp_MlDsa* mldsa)
 {
     return &mldsa->key;
+}
+
+/**
+ * Get the mutex from the wp_MlDsa object.
+ *
+ * Hold it around every wolfCrypt sign and verify call on the key. wc_MlDsaKey
+ * carries SHAKE state that those operations update, and OpenSSL lets one key
+ * be used by several threads at once.
+ *
+ * @param [in] mldsa  ML-DSA key object.
+ * @return  Pointer to wolfSSL mutex object, NULL in single-threaded builds.
+ */
+wolfSSL_Mutex* wp_mldsa_get_mutex(wp_MlDsa* mldsa)
+{
+#ifndef WP_SINGLE_THREADED
+    return &mldsa->mutex;
+#else
+    (void)mldsa;
+    return NULL;
+#endif
 }
 
 /**

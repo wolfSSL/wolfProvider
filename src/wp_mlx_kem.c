@@ -301,6 +301,11 @@ static int wp_mlx_kem_encapsulate(wp_MlxCtx* ctx, unsigned char* out,
     classicalCt = out + (size_t)(1 - slot) * data->mlkemCtSize;
     classicalSs = secret + (size_t)(1 - slot) * WP_MLKEM_SS_SIZE;
 
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates state inside it: hold the key mutex for both components. */
+    if (wp_lock(wp_mlx_get_mutex(ctx->mlx)) != 1) {
+        return 0;
+    }
     rc = wc_MlKemKey_Encapsulate((MlKemKey*)wp_mlx_get_mlkem_key(ctx->mlx),
         mlkemCt, mlkemSs, &ctx->rng);
     if (rc != 0) {
@@ -309,6 +314,7 @@ static int wp_mlx_kem_encapsulate(wp_MlxCtx* ctx, unsigned char* out,
     if (ok) {
         ok = wp_mlx_kem_classical_encap(ctx, classicalCt, classicalSs);
     }
+    wp_unlock(wp_mlx_get_mutex(ctx->mlx));
     if (ok) {
         *outLen = ctSize;
         *secretLen = ssSize;
@@ -448,6 +454,12 @@ static int wp_mlx_kem_decapsulate(wp_MlxCtx* ctx, unsigned char* out,
     classicalCt = in + (size_t)(1 - slot) * data->mlkemCtSize;
     classicalSs = out + (size_t)(1 - slot) * WP_MLKEM_SS_SIZE;
 
+    /* The key may be shared by other contexts and threads: wolfCrypt updates
+     * hash state in the ML-KEM key and the ECC path sets this context's RNG
+     * on the shared private key. Hold the key mutex for both components. */
+    if (wp_lock(wp_mlx_get_mutex(ctx->mlx)) != 1) {
+        return 0;
+    }
     rc = wc_MlKemKey_Decapsulate((MlKemKey*)wp_mlx_get_mlkem_key(ctx->mlx),
         mlkemSs, mlkemCt, data->mlkemCtSize);
     if (rc != 0) {
@@ -456,6 +468,7 @@ static int wp_mlx_kem_decapsulate(wp_MlxCtx* ctx, unsigned char* out,
     if (ok) {
         ok = wp_mlx_kem_classical_decap(ctx, classicalCt, classicalSs);
     }
+    wp_unlock(wp_mlx_get_mutex(ctx->mlx));
     if (ok) {
         *outLen = ssSize;
     }
