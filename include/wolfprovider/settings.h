@@ -45,6 +45,14 @@
     #define WP_HAVE_DRBG_RESEED
 #endif
 
+/* Match the first device wc_GenerateSeed() tries. FIPS v5.2.1 calls it
+ * directly to reseed. */
+#ifdef NO_DEV_URANDOM
+    #define WP_SEED_DEVICE "/dev/random"
+#else
+    #define WP_SEED_DEVICE "/dev/urandom"
+#endif
+
 /* The PKCS#8 encrypt/decrypt helpers need PKCS#8 and password-based key
  * derivation. wolfSSL derives WOLFSSL_ENCRYPTED_KEYS from OPENSSL_EXTRA, which
  * a FIPS build does not set even though both are present. */

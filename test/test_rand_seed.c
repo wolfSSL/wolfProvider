@@ -23,7 +23,7 @@
  * that is needed for OpenSSH sandbox compatibility.
  *
  * OpenSSH Flow:
- * 1. Provider loads, SEED-SRC is initialized (can access /dev/urandom)
+ * 1. Provider loads, SEED-SRC is initialized (can access the seed device)
  * 2. OpenSSH forks and calls RAND_poll() BEFORE activating sandbox
  * 3. This instantiates the DRBG hierarchy: SEED-SRC -> Primary DRBG -> Child DRBGs
  * 4. After sandbox activation, child DRBGs get entropy from parent (no file I/O)
@@ -738,7 +738,7 @@ cleanup:
 }
 
 /**
- * Non-seccomp coverage for reference counting of the shared /dev/urandom fd and
+ * Non-seccomp coverage for reference counting of the shared seed device fd and
  * wolfSSL seed callback: load wolfProvider into two library contexts, draw
  * entropy from both, unload the first, and confirm the survivor still gets
  * entropy via both the OpenSSL RAND path and the wolfSSL seed callback. The main
@@ -768,9 +768,9 @@ int test_seed_src_refcount(void *data)
         providerName = wolfprovider_id;
     }
 
-    PRINT_MSG("Testing SEED-SRC shared urandom fd/callback refcount lifecycle");
+    PRINT_MSG("Testing SEED-SRC fd and callback reference counting");
 
-    /* First provider context: forces wp_urandom_init (refcount increments). */
+    /* First provider context: forces wp_seed_dev_init (refcount increments). */
     ctx1 = OSSL_LIB_CTX_new();
     if (ctx1 == NULL) {
         PRINT_ERR_MSG("Failed to create first library context");
@@ -909,9 +909,7 @@ int test_seed_src_reload_helper(void)
     PRINT_MSG("Testing SEED-SRC teardown-to-zero then reload in fresh process");
 
     /*
-     * Load wolfProvider into the first context. This is the first reference, so
-     * wp_urandom_init lazily opens the shared /dev/urandom fd (refcount 0 -> 1)
-     * and registers wp_wolfssl_seed_cb.
+     * Load one provider so its unload drops the SEED-SRC refcount to zero.
      */
     ctx1 = OSSL_LIB_CTX_new();
     if (ctx1 == NULL) {
@@ -933,7 +931,7 @@ int test_seed_src_reload_helper(void)
         }
     }
 
-    /* Draw entropy so the shared fd is actually opened. */
+    /* Ensure the fd is open before testing teardown. */
     if (err == 0 && RAND_bytes_ex(ctx1, buf, sizeof(buf), 0) != 1) {
         PRINT_ERR_MSG("First-context RAND_bytes_ex failed");
         err = 1;
@@ -965,7 +963,7 @@ int test_seed_src_reload_helper(void)
         }
     }
 
-    /* Reload into a second context (refcount 0 -> 1): the fd must lazily reopen
+    /* After reload, the fd must reopen on first use
      * and wp_wolfssl_seed_cb must re-register. */
     if (err == 0) {
         ctx2 = OSSL_LIB_CTX_new();

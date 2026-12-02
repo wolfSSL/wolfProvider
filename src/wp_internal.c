@@ -46,41 +46,40 @@
 #if !defined(WP_SINGLE_THREADED) && !defined(_WIN32)
 #include <pthread.h>
 #endif
-/* Global mutex for urandom file access (used by seed callback) */
-static wolfSSL_Mutex urandomMutex;
+static wolfSSL_Mutex seedDevMutex;
 
 #if !defined(WP_SINGLE_THREADED) && !defined(_WIN32)
 /* Re-init the mutex in a forked child so an inherited locked mutex cannot
  * deadlock entropy reads. */
-static void wolfprov_urandom_atfork_child(void)
+static void wolfprov_seed_dev_atfork_child(void)
 {
-    wc_InitMutex(&urandomMutex);
+    wc_InitMutex(&seedDevMutex);
 }
 #endif
 
 /**
- * Initialize the urandom mutex on library load.
+ * Initialize the seed device mutex on library load.
  *
  * This constructor runs when libwolfprov.so is loaded via dlopen() or at
- * program startup. It ensures the urandomMutex is initialized before use.
+ * program startup.
  */
 __attribute__((constructor))
-static void wolfprov_init_urandom_mutex(void)
+static void wolfprov_init_seed_dev_mutex(void)
 {
-    wc_InitMutex(&urandomMutex);
+    wc_InitMutex(&seedDevMutex);
 #if !defined(WP_SINGLE_THREADED) && !defined(_WIN32)
-    (void)pthread_atfork(NULL, NULL, wolfprov_urandom_atfork_child);
+    (void)pthread_atfork(NULL, NULL, wolfprov_seed_dev_atfork_child);
 #endif
 }
 
 /**
- * Get the global urandom mutex.
+ * Get the global seed device mutex.
  *
- * @return  Pointer to the urandom mutex.
+ * @return  Pointer to the seed device mutex.
  */
-wolfSSL_Mutex *wp_get_urandom_mutex(void)
+wolfSSL_Mutex *wp_get_seed_dev_mutex(void)
 {
-    return &urandomMutex;
+    return &seedDevMutex;
 }
 #endif /* WP_HAVE_SEED_SRC && WP_HAVE_RANDOM */
 

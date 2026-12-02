@@ -24,11 +24,10 @@
  * These are passing regression tests. The original bug held /dev/urandom as a
  * buffered stdio FILE*: OpenSSH's preauth seccomp filter does not allow
  * lseek(), so glibc stdio cleanup could kill the child with SIGSYS while
- * rewinding fread read-ahead. The SEED-SRC path now uses a raw /dev/urandom fd
+ * rewinding fread read-ahead. The SEED-SRC path now uses a raw seed device fd
  * (open/read/close, no stdio buffering), so libc exit performs no lseek(). The
  * tests here would catch a reintroduction of the buffered-stream SIGSYS bug.
  *
- * T4 covers a second bug: SEED-SRC caches the /dev/urandom fd by number, and
  * OpenSSH's inetd-mode privsep reuses low fd numbers (dup2's over them). T4
  * dup2's a non-blocking pipe over the cached fd and checks SEED-SRC detects the
  * reuse (via fstat) and reopens, so a sandboxed child still reseeds cleanly.
@@ -691,7 +690,7 @@ static int child_rand_under_filter(OSSL_LIB_CTX *ctx)
     }
 
     /* Also exercise wolfSSL's global seed callback: the second provider init
-     * resets it before wp_urandom_init(), covering the stale-callback bug. */
+     * resets it before wp_seed_dev_init(). */
     if (err == 0) {
         if (wc_InitRng(&rng) != 0) {
             PRINT_ERR_MSG("multi-context wc_InitRng failed under sandbox");
@@ -817,7 +816,7 @@ static int seccomp_helper_multi_context_lifecycle(const char *providerDir,
     /*
      * Unload only the first provider/libctx. The second context is still live,
      * so its child must be able to reseed under OpenSSH's filter using the
-     * inherited urandom fd and the wolfSSL seed callback.
+     * inherited seed device fd and the wolfSSL seed callback.
      */
     if (provider1 != NULL) {
         OSSL_PROVIDER_unload(provider1);
@@ -839,11 +838,11 @@ static int seccomp_helper_multi_context_lifecycle(const char *providerDir,
 
 /*
  * Simulate a host (e.g. OpenSSH privsep) reusing SEED-SRC's cached fd number:
- * dup2 an empty non-blocking pipe over every /dev/urandom fd this process holds.
+ * dup2 an empty non-blocking pipe over every seed device fd this process holds.
  * Returns the count clobbered, or -1 on setup failure; the pipe is intentionally
  * left open for the (short-lived) helper's lifetime.
  */
-static int clobber_urandom_fds(void)
+static int clobber_seed_dev_fds(void)
 {
     int pfd[2];
     DIR *d;
@@ -852,14 +851,14 @@ static int clobber_urandom_fds(void)
     int clobbered = 0;
 
     if (pipe(pfd) != 0) {
-        PRINT_ERR_MSG("clobber_urandom_fds: pipe() failed: %s",
+        PRINT_ERR_MSG("clobber_seed_dev_fds: pipe() failed: %s",
             strerror(errno));
         return -1;
     }
     /* Non-blocking so a read of the clobbered fd fails with EAGAIN rather than
      * blocking forever - matching OpenSSH's non-blocking socket/pipe fds. */
     if (fcntl(pfd[0], F_SETFL, O_NONBLOCK) == -1) {
-        PRINT_ERR_MSG("clobber_urandom_fds: fcntl(O_NONBLOCK) failed: %s",
+        PRINT_ERR_MSG("clobber_seed_dev_fds: fcntl(O_NONBLOCK) failed: %s",
             strerror(errno));
         close(pfd[0]);
         close(pfd[1]);
@@ -868,7 +867,7 @@ static int clobber_urandom_fds(void)
 
     d = opendir("/proc/self/fd");
     if (d == NULL) {
-        PRINT_ERR_MSG("clobber_urandom_fds: opendir failed: %s",
+        PRINT_ERR_MSG("clobber_seed_dev_fds: opendir failed: %s",
             strerror(errno));
         close(pfd[0]);
         close(pfd[1]);
@@ -898,7 +897,7 @@ static int clobber_urandom_fds(void)
             continue;
         }
         target[n] = '\0';
-        if (strcmp(target, "/dev/urandom") == 0 && dup2(pfd[0], fd) == fd) {
+        if (strcmp(target, WP_SEED_DEVICE) == 0 && dup2(pfd[0], fd) == fd) {
             clobbered++;
         }
     }
@@ -926,7 +925,7 @@ static int seccomp_helper_fd_reuse(const char *providerDir,
         err = load_provider_into_ctx(ctx, providerDir, providerName, &provider);
     }
 
-    /* Draw entropy so SEED-SRC opens and caches its /dev/urandom fd. */
+    /* Draw entropy so SEED-SRC opens and caches its seed device fd. */
     if (err == 0 && RAND_bytes_ex(ctx, buf, sizeof(buf), 0) != 1) {
         PRINT_ERR_MSG("fd-reuse initial RAND_bytes_ex failed");
         err = 1;
@@ -934,16 +933,17 @@ static int seccomp_helper_fd_reuse(const char *providerDir,
 
     /* Reuse the cached fd number, as OpenSSH's privsep fd shuffle would. */
     if (err == 0) {
-        clobbered = clobber_urandom_fds();
+        clobbered = clobber_seed_dev_fds();
         if (clobbered < 0) {
             err = 1;
         }
         else if (clobbered == 0) {
-            PRINT_ERR_MSG("fd-reuse: no cached /dev/urandom fd found to clobber");
+            PRINT_ERR_MSG("fd-reuse: no cached " WP_SEED_DEVICE
+                " fd found to clobber");
             err = 1;
         }
         else {
-            PRINT_MSG("fd-reuse: clobbered %d cached /dev/urandom fd(s)",
+            PRINT_MSG("fd-reuse: clobbered %d cached " WP_SEED_DEVICE " fd(s)",
                 clobbered);
         }
     }

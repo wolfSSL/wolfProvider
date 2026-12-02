@@ -85,8 +85,8 @@ typedef struct wp_DrbgCtx {
  * EVP_RAND_CTX_new(child_rand, parent_ctx), OpenSSL internally calls the
  * provider's OSSL_FUNC_RAND_NEWCTX with the parent context and its dispatch
  * table. This allows the child DRBG to obtain entropy from its parent
- * (via OSSL_FUNC_RAND_GET_SEED) instead of accessing /dev/urandom directly,
- * which is critical for seccomp sandbox compatibility.
+ * (via OSSL_FUNC_RAND_GET_SEED) instead of reading the OS random device
+ * directly, which is critical for seccomp sandbox compatibility.
  *
  * @param [in] provCtx         Provider context.
  * @param [in] parent          Parent DRBG context for getting entropy.
@@ -297,8 +297,8 @@ static int wp_drbg_instantiate(wp_DrbgCtx* ctx, unsigned int strength,
         }
     }
     else if (ok) {
-        /* No parent - this is the root DRBG, use /dev/urandom directly.
-         * This path should only be taken before sandbox activation. */
+        /* Instantiate before seccomp if wolfCrypt needs to open the seed
+         * device. */
         WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
             "No parent DRBG, using direct seeding");
 
@@ -480,7 +480,7 @@ static int wp_drbg_reseed(wp_DrbgCtx* ctx, int predResist,
         unsigned char* seed = NULL;
         size_t seedLen = 0;
 
-        /* No caller entropy: with SEED-SRC, draw from the cached /dev/urandom
+        /* No caller entropy: with SEED-SRC, draw from the cached seed device
          * fd (survives a seccomp sandbox); else wc_GenerateSeed(). */
         if (ok && (entropy == NULL || entropyLen == 0)) {
             seedLen = 48;
@@ -490,7 +490,7 @@ static int wp_drbg_reseed(wp_DrbgCtx* ctx, int predResist,
             }
             if (ok) {
             #if defined(WP_HAVE_SEED_SRC) && defined(WP_HAVE_RANDOM)
-                if (wp_urandom_read(seed, seedLen) != (int)seedLen) {
+                if (wp_seed_dev_read(seed, seedLen) != (int)seedLen) {
                     ok = 0;
                 }
             #else

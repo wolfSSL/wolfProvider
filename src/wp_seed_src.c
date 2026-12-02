@@ -40,10 +40,7 @@
 /* Include wolfSSL port header for XREAD/XCLOSE macros. */
 #include <wolfssl/wolfcrypt/wc_port.h>
 
-/* SEED-SRC reads /dev/urandom through wolfSSL's XREAD/XCLOSE, which wc_port.h
- * only defines when file/directory support is enabled. NO_WOLFSSL_DIR builds
- * are intentionally unsupported for SEED-SRC: fail with a clear message here
- * rather than a cryptic "XREAD undefined" later. */
+/* SEED-SRC needs XREAD and XCLOSE, which NO_WOLFSSL_DIR omits. */
 #if defined(NO_WOLFSSL_DIR)
     #error "wolfProvider SEED-SRC requires wolfSSL file support; NO_WOLFSSL_DIR builds are unsupported. Rebuild wolfSSL without NO_WOLFSSL_DIR, or disable SEED-SRC."
 #endif
@@ -55,73 +52,71 @@
     #define O_CLOEXEC 0
 #endif
 
-#define URANDOM_PATH "/dev/urandom"
-
 #ifndef WP_SINGLE_THREADED
-    #define WP_URANDOM_LOCK()   wc_LockMutex(wp_get_urandom_mutex())
-    #define WP_URANDOM_UNLOCK() wc_UnLockMutex(wp_get_urandom_mutex())
+    #define WP_SEED_DEV_LOCK()   wc_LockMutex(wp_get_seed_dev_mutex())
+    #define WP_SEED_DEV_UNLOCK() wc_UnLockMutex(wp_get_seed_dev_mutex())
 #else
-    #define WP_URANDOM_LOCK()   (0)
-    #define WP_URANDOM_UNLOCK() (void)0
+    #define WP_SEED_DEV_LOCK()   (0)
+    #define WP_SEED_DEV_UNLOCK() (void)0
 #endif
 
-/* Cached /dev/urandom fd, shared across provider contexts and reference
+/* Cached seed device fd, shared across provider contexts and reference
  * counted. Kept open so forked children inherit it and can read under a
  * seccomp sandbox that blocks open()/openat(). */
-static int g_urandom_fd = XBADFD;
+static int g_seed_dev_fd = XBADFD;
 
-/* Device identity of g_urandom_fd, captured by fstat at open, so a later read
+/* Device identity of g_seed_dev_fd, captured by fstat at open, so a later read
  * can detect when another subsystem has reused (dup2'd over) our fd number. */
-static int    g_urandom_id_valid = 0;
-static dev_t  g_urandom_dev;
-static ino_t  g_urandom_ino;
-static mode_t g_urandom_mode;
-static dev_t  g_urandom_rdev;
+static int    g_seed_dev_id_valid = 0;
+static dev_t  g_seed_dev_st_dev;
+static ino_t  g_seed_dev_st_ino;
+static mode_t g_seed_dev_st_mode;
+static dev_t  g_seed_dev_st_rdev;
 
 /* Live provider contexts referencing the shared fd/callback; mutex-guarded. */
-static int g_urandom_ref_count = 0;
+static int g_seed_dev_ref_count = 0;
 
 #ifdef WC_RNG_SEED_CB
 static int g_seed_cb_registered = 0;
 #endif
 
 /**
- * Open the cached /dev/urandom fd if not already open, capturing its device
+ * Open the cached seed device fd if not already open, capturing its device
  * identity (via fstat) so later reads can detect fd-number reuse. Idempotent;
- * caller must hold the urandom mutex.
+ * caller must hold the seed device mutex.
  *
  * @return  0 on success.
- * @return  -1 if /dev/urandom cannot be opened.
+ * @return  -1 if the seed device cannot be opened.
  */
-static int wp_urandom_open_locked(void)
+static int wp_seed_dev_open_locked(void)
 {
-    if (g_urandom_fd == XBADFD) {
+    if (g_seed_dev_fd == XBADFD) {
         do {
-            g_urandom_fd = open(URANDOM_PATH, O_RDONLY | O_CLOEXEC);
-        } while (g_urandom_fd == XBADFD && errno == EINTR);
+            g_seed_dev_fd = open(WP_SEED_DEVICE, O_RDONLY | O_CLOEXEC);
+        } while (g_seed_dev_fd == XBADFD && errno == EINTR);
 
-        if (g_urandom_fd == XBADFD) {
+        if (g_seed_dev_fd == XBADFD) {
             WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-                "wp_urandom_open: failed to open " URANDOM_PATH);
+                "wp_seed_dev_open: failed to open " WP_SEED_DEVICE);
             return -1;
         }
 
         {
             struct stat st;
-            if (fstat(g_urandom_fd, &st) == 0) {
-                g_urandom_dev = st.st_dev;
-                g_urandom_ino = st.st_ino;
-                g_urandom_mode = st.st_mode;
-                g_urandom_rdev = st.st_rdev;
-                g_urandom_id_valid = 1;
+            if (fstat(g_seed_dev_fd, &st) == 0) {
+                g_seed_dev_st_dev = st.st_dev;
+                g_seed_dev_st_ino = st.st_ino;
+                g_seed_dev_st_mode = st.st_mode;
+                g_seed_dev_st_rdev = st.st_rdev;
+                g_seed_dev_id_valid = 1;
             }
             else {
-                g_urandom_id_valid = 0;
+                g_seed_dev_id_valid = 0;
             }
         }
 
         WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-            "wp_urandom_open: opened " URANDOM_PATH);
+            "wp_seed_dev_open: opened " WP_SEED_DEVICE);
     }
 
     return 0;
@@ -131,21 +126,22 @@ static int wp_urandom_open_locked(void)
  * Return 1 if the cached fd must be reopened: its number was reused by another
  * subsystem, or it was closed (fstat EBADF). Any other fstat failure (e.g. a
  * sandbox denying fstat with EACCES) is inconclusive, so keep the fd. Identity
- * match mirrors OpenSSL's check_random_device(). Caller holds the urandom mutex.
+ * match mirrors OpenSSL's check_random_device(). Caller holds the seed device
+ * mutex.
  */
-static int wp_urandom_fd_reused_locked(void)
+static int wp_seed_dev_fd_reused_locked(void)
 {
     struct stat st;
 
-    if (g_urandom_fd == XBADFD || !g_urandom_id_valid) {
+    if (g_seed_dev_fd == XBADFD || !g_seed_dev_id_valid) {
         return 0;
     }
-    if (fstat(g_urandom_fd, &st) != 0) {
+    if (fstat(g_seed_dev_fd, &st) != 0) {
         return (errno == EBADF);
     }
-    if (st.st_dev == g_urandom_dev && st.st_ino == g_urandom_ino &&
-        st.st_rdev == g_urandom_rdev &&
-        ((st.st_mode ^ g_urandom_mode) &
+    if (st.st_dev == g_seed_dev_st_dev && st.st_ino == g_seed_dev_st_ino &&
+        st.st_rdev == g_seed_dev_st_rdev &&
+        ((st.st_mode ^ g_seed_dev_st_mode) &
             ~(mode_t)(S_IRWXU | S_IRWXG | S_IRWXO)) == 0) {
         return 0;
     }
@@ -153,38 +149,38 @@ static int wp_urandom_fd_reused_locked(void)
 }
 
 /**
- * Read exactly len bytes from the cached /dev/urandom fd, retrying on EINTR.
- * Caller must hold the urandom mutex.
+ * Read exactly len bytes from the cached seed device fd, retrying on EINTR.
+ * Caller must hold the seed device mutex.
  *
  * @param [out] buf  Buffer to fill.
  * @param [in]  len  Number of bytes to read; must not exceed INT_MAX.
  * @return  len on success.
  * @return  -1 on failure, or if len exceeds INT_MAX.
  */
-static int wp_urandom_read_locked(unsigned char* buf, size_t len)
+static int wp_seed_dev_read_locked(unsigned char* buf, size_t len)
 {
     size_t total = 0;
 
     /* After teardown (refcount 0) the fd is closed; reopening it would leak. */
-    if (g_urandom_ref_count < 1) {
+    if (g_seed_dev_ref_count < 1) {
         return -1;
     }
 
     if (len > (size_t)INT_MAX) {
         WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-            "wp_urandom_read: requested length too large");
+            "wp_seed_dev_read: requested length too large");
         return -1;
     }
 
     /* Reused fd number: drop it (do NOT close - it is theirs now) and reopen. */
-    if (wp_urandom_fd_reused_locked()) {
+    if (wp_seed_dev_fd_reused_locked()) {
         WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-            "wp_urandom_read: cached fd reused, reopening " URANDOM_PATH);
-        g_urandom_fd = XBADFD;
-        g_urandom_id_valid = 0;
+            "wp_seed_dev_read: reopening " WP_SEED_DEVICE " (stale fd)");
+        g_seed_dev_fd = XBADFD;
+        g_seed_dev_id_valid = 0;
     }
 
-    if (wp_urandom_open_locked() != 0) {
+    if (wp_seed_dev_open_locked() != 0) {
         return -1;
     }
 
@@ -192,7 +188,7 @@ static int wp_urandom_read_locked(unsigned char* buf, size_t len)
         size_t toRead = len - total;
         ssize_t bytesRead;
 
-        bytesRead = XREAD(g_urandom_fd, buf + total, toRead);
+        bytesRead = XREAD(g_seed_dev_fd, buf + total, toRead);
 
         if (bytesRead > 0) {
             total += (size_t)bytesRead;
@@ -202,7 +198,7 @@ static int wp_urandom_read_locked(unsigned char* buf, size_t len)
         }
         else {
             WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-                "wp_urandom_read: XREAD failed");
+                "wp_seed_dev_read: XREAD failed");
             return -1;
         }
     }
@@ -211,7 +207,7 @@ static int wp_urandom_read_locked(unsigned char* buf, size_t len)
 }
 
 /**
- * wolfSSL seed callback: fills seed from the cached /dev/urandom fd. Called by
+ * wolfSSL seed callback: fills seed from the cached seed device fd. Called by
  * wolfSSL's DRBG when it needs entropy (including after fork).
  *
  * @param [in]  os    Unused.
@@ -227,45 +223,45 @@ static int wp_wolfssl_seed_cb(OS_Seed* os, byte* seed, word32 sz)
 
     (void)os;
 
-    if (WP_URANDOM_LOCK() != 0) {
+    if (WP_SEED_DEV_LOCK() != 0) {
         return -1;
     }
 
-    rc = wp_urandom_read_locked(seed, sz);
+    rc = wp_seed_dev_read_locked(seed, sz);
 
-    WP_URANDOM_UNLOCK();
+    WP_SEED_DEV_UNLOCK();
 
     return (rc >= 0 && (size_t)rc == (size_t)sz) ? 0 : -1;
 }
 #endif /* WC_RNG_SEED_CB */
 
 /**
- * Take one reference on the shared urandom subsystem. The seed callback is
+ * Take one reference on the shared seed device subsystem. The seed callback is
  * re-registered on every call because provider init resets wolfSSL's global
- * callback. Balance each successful call with one wp_urandom_cleanup().
+ * callback. Balance each successful call with one wp_seed_dev_cleanup().
  *
  * @return  0 on success.
  * @return  -1 on failure.
  */
-int wp_urandom_init(void)
+int wp_seed_dev_init(void)
 {
 #ifdef WC_RNG_SEED_CB
     int firstRef;
 #endif
 
-    if (WP_URANDOM_LOCK() != 0) {
+    if (WP_SEED_DEV_LOCK() != 0) {
         return -1;
     }
 
-    if (g_urandom_ref_count == INT_MAX) {
-        WP_URANDOM_UNLOCK();
+    if (g_seed_dev_ref_count == INT_MAX) {
+        WP_SEED_DEV_UNLOCK();
         return -1;
     }
 
 #ifdef WC_RNG_SEED_CB
-    firstRef = (g_urandom_ref_count == 0);
+    firstRef = (g_seed_dev_ref_count == 0);
 #endif
-    g_urandom_ref_count++;
+    g_seed_dev_ref_count++;
 
 #ifdef WC_RNG_SEED_CB
     if (wc_SetSeed_Cb(wp_wolfssl_seed_cb) != 0) {
@@ -277,39 +273,39 @@ int wp_urandom_init(void)
         g_seed_cb_registered = 1;
         if (firstRef) {
             WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-                "wp_urandom_init: registered wolfSSL seed callback");
+                "wp_seed_dev_init: registered wolfSSL seed callback");
         }
         else {
             WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-                "wp_urandom_init: re-registered wolfSSL seed callback");
+                "wp_seed_dev_init: re-registered wolfSSL seed callback");
         }
     }
 #endif
 
-    WP_URANDOM_UNLOCK();
+    WP_SEED_DEV_UNLOCK();
 
     return 0;
 }
 
 /**
- * Release one reference taken by wp_urandom_init(). On the last reference,
+ * Release one reference taken by wp_seed_dev_init(). On the last reference,
  * close the cached fd and restore wolfSSL's default seed callback. No-op if the
  * reference count is already zero.
  */
-void wp_urandom_cleanup(void)
+void wp_seed_dev_cleanup(void)
 {
-    if (WP_URANDOM_LOCK() != 0) {
+    if (WP_SEED_DEV_LOCK() != 0) {
         return;
     }
 
-    if (g_urandom_ref_count == 0) {
-        WP_URANDOM_UNLOCK();
+    if (g_seed_dev_ref_count == 0) {
+        WP_SEED_DEV_UNLOCK();
         return;
     }
 
-    g_urandom_ref_count--;
-    if (g_urandom_ref_count > 0) {
-        WP_URANDOM_UNLOCK();
+    g_seed_dev_ref_count--;
+    if (g_seed_dev_ref_count > 0) {
+        WP_SEED_DEV_UNLOCK();
         return;
     }
 
@@ -323,29 +319,29 @@ void wp_urandom_cleanup(void)
     }
 #endif
 
-    if (g_urandom_fd != XBADFD) {
+    if (g_seed_dev_fd != XBADFD) {
         /* Close only if still ours - a reused fd number is the host's now. */
-        if (!wp_urandom_fd_reused_locked()) {
-            XCLOSE(g_urandom_fd);
+        if (!wp_seed_dev_fd_reused_locked()) {
+            XCLOSE(g_seed_dev_fd);
         }
-        g_urandom_fd = XBADFD;
-        g_urandom_id_valid = 0;
+        g_seed_dev_fd = XBADFD;
+        g_seed_dev_id_valid = 0;
         WOLFPROV_MSG_DEBUG(WP_LOG_COMP_RNG,
-            "wp_urandom_cleanup: released " URANDOM_PATH);
+            "wp_seed_dev_cleanup: released " WP_SEED_DEVICE);
     }
 
-    WP_URANDOM_UNLOCK();
+    WP_SEED_DEV_UNLOCK();
 }
 
 /**
- * Read random bytes from /dev/urandom (public entry; takes the urandom mutex).
+ * Read from the seed device, taking the mutex in multi-threaded builds.
  *
  * @param [out] buf  Buffer to fill.
  * @param [in]  len  Number of bytes to read.
  * @return  Number of bytes read on success.
  * @return  -1 on failure.
  */
-int wp_urandom_read(unsigned char* buf, size_t len)
+int wp_seed_dev_read(unsigned char* buf, size_t len)
 {
     int rc;
 
@@ -353,13 +349,13 @@ int wp_urandom_read(unsigned char* buf, size_t len)
         return -1;
     }
 
-    if (WP_URANDOM_LOCK() != 0) {
+    if (WP_SEED_DEV_LOCK() != 0) {
         return -1;
     }
 
-    rc = wp_urandom_read_locked(buf, len);
+    rc = wp_seed_dev_read_locked(buf, len);
 
-    WP_URANDOM_UNLOCK();
+    WP_SEED_DEV_UNLOCK();
 
     return rc;
 }
@@ -554,14 +550,13 @@ static int wp_seed_src_generate(wp_SeedSrcCtx* ctx, unsigned char* out,
     }
     if (ok) {
         /*
-         * Read directly from /dev/urandom.
          * The file is opened lazily on first request and kept open, so child
          * processes can inherit the fd and read even in seccomp sandboxes.
          */
-        rc = wp_urandom_read(buf, outLen);
+        rc = wp_seed_dev_read(buf, outLen);
         if (rc < 0 || (size_t)rc != outLen) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_COMP_RNG,
-                "wp_urandom_read failed", rc);
+                "wp_seed_dev_read", rc);
             ok = 0;
         }
     }
@@ -588,8 +583,7 @@ static int wp_seed_src_generate(wp_SeedSrcCtx* ctx, unsigned char* out,
  * The DRBG layer that uses SEED-SRC as a parent has its own locking mechanism,
  * so SEED-SRC itself doesn't need to expose locking via the provider API.
  *
- * Note: The actual seed generation in wp_urandom_read() and wp_wolfssl_seed_cb()
- * uses internal mutex protection for thread-safe access to the shared file handle.
+ * Multi-threaded builds lock the shared seed device fd internally.
  */
 
 /**
@@ -741,14 +735,13 @@ static size_t wp_seed_src_get_seed(wp_SeedSrcCtx* ctx, unsigned char** pSeed,
     }
 
     /*
-     * Read directly from /dev/urandom.
      * The file is opened lazily on first request and kept open, so child
      * processes can inherit the fd and read even in seccomp sandboxes.
      */
-    rc = wp_urandom_read(buffer, minLen);
+    rc = wp_seed_dev_read(buffer, minLen);
     if (rc < 0 || (size_t)rc != minLen) {
         WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_COMP_RNG,
-            "wp_urandom_read failed", rc);
+            "wp_seed_dev_read", rc);
         OPENSSL_clear_free(buffer, minLen);
         buffer = NULL;
         goto end;

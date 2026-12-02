@@ -262,15 +262,13 @@ static WOLFPROV_CTX* wolfssl_prov_ctx_new(void)
     }
 
 #if defined(WP_HAVE_SEED_SRC) && defined(WP_HAVE_RANDOM)
-    /* Initialize urandom subsystem (registers seed callback, lazy file open) */
     if (ctx != NULL) {
-        if (wp_urandom_init() != 0) {
-            /* Non-fatal - fall back to normal RNG on platforms without urandom */
+        if (wp_seed_dev_init() != 0) {
             WOLFPROV_MSG_DEBUG(WP_LOG_COMP_PROVIDER,
-                "wp_urandom_init failed, will use WC_RNG instead");
+                "wp_seed_dev_init failed, provider WC_RNG remains available");
         }
         else {
-            ctx->urandomInitialized = 1;
+            ctx->seedDevInitialized = 1;
         }
     }
 #endif
@@ -291,8 +289,8 @@ static void wolfssl_prov_ctx_free(WOLFPROV_CTX* ctx)
 #if defined(WP_HAVE_SEED_SRC) && defined(WP_HAVE_RANDOM)
     /* Release a reference only if this context took one; pairing a failed init
      * with a cleanup would tear down the shared subsystem other contexts use. */
-    if (ctx->urandomInitialized) {
-        wp_urandom_cleanup();
+    if (ctx->seedDevInitialized) {
+        wp_seed_dev_cleanup();
     }
 #endif
 

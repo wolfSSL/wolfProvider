@@ -155,9 +155,8 @@ fi
 
 AM_CONDITIONAL([BUILD_REPLACE_DEFAULT], [test "x$ENABLED_REPLACE_DEFAULT" = "xyes"])
 
-# SEED-SRC entropy source with /dev/urandom caching
 AC_ARG_ENABLE([seed-src],
-    [AS_HELP_STRING([--enable-seed-src],[Enable SEED-SRC entropy source with /dev/urandom caching for fork-safe entropy (default: disabled).])],
+    [AS_HELP_STRING([--enable-seed-src],[Enable fork-safe SEED-SRC with a cached fd for /dev/urandom (/dev/random with wolfSSL's NO_DEV_URANDOM) (default: disabled).])],
     [ ENABLED_SEED_SRC=$enableval ],
     [ ENABLED_SEED_SRC=no ]
     )

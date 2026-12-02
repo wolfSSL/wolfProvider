@@ -174,9 +174,8 @@ typedef struct WOLFPROV_CTX {
 #endif
    BIO_METHOD *coreBioMethod;
 #if defined(WP_HAVE_SEED_SRC) && defined(WP_HAVE_RANDOM)
-   /** Set once this context holds a urandom reference, so a failed init is not
-    * balanced by a cleanup that releases a reference it never took. */
-   int urandomInitialized;
+   /** Set once this context holds a seed device reference. */
+   int seedDevInitialized;
 #endif
    /** Set when libCtx is a child this provider created and must free. */
    int libCtxOwned;
@@ -184,16 +183,14 @@ typedef struct WOLFPROV_CTX {
 
 #if defined(WP_HAVE_SEED_SRC) && defined(WP_HAVE_RANDOM)
 /*
- * Shared /dev/urandom entropy subsystem (cached fd + wolfSSL seed callback),
- * reference counted: balance each wp_urandom_init() with one
- * wp_urandom_cleanup(). See wp_seed_src.c.
+ * Balance each successful wp_seed_dev_init() with one wp_seed_dev_cleanup().
  */
-int wp_urandom_init(void);
-void wp_urandom_cleanup(void);
-int wp_urandom_read(unsigned char* buf, size_t len);
+int wp_seed_dev_init(void);
+void wp_seed_dev_cleanup(void);
+int wp_seed_dev_read(unsigned char* buf, size_t len);
 
 #ifndef WP_SINGLE_THREADED
-wolfSSL_Mutex *wp_get_urandom_mutex(void);
+wolfSSL_Mutex *wp_get_seed_dev_mutex(void);
 #endif
 #endif /* WP_HAVE_SEED_SRC */
 
