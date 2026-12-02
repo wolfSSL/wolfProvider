@@ -327,6 +327,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes_xts_ctx, NULL),
     TEST_DECL(test_aes_xts_params, NULL),
 #endif
+#ifdef HAVE_AES_KEYWRAP
+    TEST_DECL(test_aes_wrap_size_query, NULL),
+#endif
     TEST_DECL(test_cipher_null_zero, NULL),
 #ifdef WP_HAVE_AESGCM
     TEST_DECL(test_aes128_gcm, NULL),

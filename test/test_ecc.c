@@ -1352,7 +1352,7 @@ static int test_ecdh_derive_with_x963(OSSL_LIB_CTX* libCtx, EVP_PKEY *key,
     EVP_PKEY_CTX *ctx = NULL;
     OSSL_PARAM params[4];
     OSSL_PARAM *p = params;
-    size_t derivedLen = outLen;
+    size_t derivedLen = 1;
 
     ctx = EVP_PKEY_CTX_new_from_pkey(libCtx, key, NULL);
     err = ctx == NULL;
@@ -1369,8 +1369,10 @@ static int test_ecdh_derive_with_x963(OSSL_LIB_CTX* libCtx, EVP_PKEY *key,
     if (err == 0) {
         *p++ = OSSL_PARAM_construct_utf8_string(OSSL_EXCHANGE_PARAM_KDF_DIGEST,
             (char*)mdName, 0);
-        *p++ = OSSL_PARAM_construct_size_t(OSSL_EXCHANGE_PARAM_KDF_OUTLEN,
-            &outLen);
+        if (outLen != 0) {
+            *p++ = OSSL_PARAM_construct_size_t(OSSL_EXCHANGE_PARAM_KDF_OUTLEN,
+                &outLen);
+        }
         if (ukm != NULL && ukmLen > 0) {
             *p++ = OSSL_PARAM_construct_octet_string(
                 OSSL_EXCHANGE_PARAM_KDF_UKM, (unsigned char*)ukm, ukmLen);
@@ -1386,7 +1388,11 @@ static int test_ecdh_derive_with_x963(OSSL_LIB_CTX* libCtx, EVP_PKEY *key,
         err = (EVP_PKEY_derive(ctx, NULL, &derivedLen) != 1) ||
             (derivedLen != outLen);
     }
-    if (err == 0) {
+    if ((err == 0) && (outLen == 0)) {
+        err = EVP_PKEY_derive(ctx, out, &derivedLen) > 0;
+        ERR_clear_error();
+    }
+    else if (err == 0) {
         err = EVP_PKEY_derive(ctx, out, &derivedLen) != 1;
     }
     if (err == 0 && derivedLen != outLen) {
@@ -1489,6 +1495,14 @@ int test_ecdh_x963_kdf(void *data)
                 }
             }
         }
+    }
+
+    if (err == 0) {
+        PRINT_MSG("X9.63 KDF output length must be set before deriving");
+        err = test_ecdh_derive_with_x963(osslLibCtx, osslKeyA, osslKeyB,
+            "SHA256", 0, NULL, 0, refOut) ||
+            test_ecdh_derive_with_x963(wpLibCtx, keyA, keyB, "SHA256", 0,
+                NULL, 0, wpOut);
     }
 
     EVP_PKEY_free(keyA);

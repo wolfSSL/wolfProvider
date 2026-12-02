@@ -233,6 +233,10 @@ int test_des3_cbc_large_update(void *data);
 int test_des3_tls_cbc(void *data);
 #endif
 
+#ifdef HAVE_AES_KEYWRAP
+int test_aes_wrap_size_query(void *data);
+#endif
+
 #ifdef WP_HAVE_AESECB
 
 int test_aes128_ecb(void *data);

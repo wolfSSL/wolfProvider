@@ -20,6 +20,53 @@
 
 #include "unit.h"
 
+#ifdef HAVE_AES_KEYWRAP
+int test_aes_wrap_size_query(void *data)
+{
+    static const unsigned char key[16] = { 0 };
+    static const unsigned char input[25] = { 0 };
+    static const struct {
+        int enc;
+        int inLen;
+        int outLen;
+    } cases[] = {
+        { 1, 16, 24 },
+        { 0, 24, 16 },
+        { 1,  8,  0 },
+        { 0,  8,  0 },
+        { 1, 17,  0 },
+        { 0, 25,  0 },
+    };
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(wpLibCtx, "AES-128-WRAP", NULL);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int err = (cipher == NULL) || (ctx == NULL);
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; !err && (i < sizeof(cases) / sizeof(cases[0])); i++) {
+        int outLen = -1;
+
+        PRINT_MSG("AES wrap size query: enc=%d input=%d",
+            cases[i].enc, cases[i].inLen);
+        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        err = EVP_CipherInit_ex(ctx, cipher, NULL, key, NULL, cases[i].enc) != 1;
+        if (!err && (cases[i].outLen != 0)) {
+            err = (EVP_CipherUpdate(ctx, NULL, &outLen, input,
+                cases[i].inLen) != 1) || (outLen != cases[i].outLen);
+        }
+        else if (!err) {
+            err = EVP_CipherUpdate(ctx, NULL, &outLen, input, cases[i].inLen)
+                != 0;
+            ERR_clear_error();
+        }
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return err;
+}
+#endif /* HAVE_AES_KEYWRAP */
+
 #if defined(WP_HAVE_DES3CBC) || defined(WP_HAVE_AESCBC) || \
     defined(WP_HAVE_AESECB) || defined(WP_HAVE_AESCTR) || \
     defined(WP_HAVE_AESCFB) || defined(WP_HAVE_AESCTS)
