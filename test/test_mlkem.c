@@ -255,13 +255,18 @@ int test_mlkem_import_export_roundtrip(void* data)
             if (err) PRINT_ERR_MSG("Private key roundtrip mismatch");
         }
         if (err == 0) {
+            const int selection = OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS |
+                OSSL_KEYMGMT_SELECT_PRIVATE_KEY;
+            const OSSL_PARAM* types = EVP_PKEY_fromdata_settable(ctx, selection);
+
             pubParams[0] = OSSL_PARAM_construct_octet_string(
                 OSSL_PKEY_PARAM_PUB_KEY, pub1, pub1Len);
             pubParams[1] = OSSL_PARAM_construct_end();
-            err = EVP_PKEY_fromdata_init(ctx) != 1 ||
-                EVP_PKEY_fromdata(ctx, &k3,
-                    OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS |
-                    OSSL_KEYMGMT_SELECT_PRIVATE_KEY, pubParams) != 1;
+            err = (OSSL_PARAM_locate_const(types, OSSL_PKEY_PARAM_PUB_KEY) ==
+                NULL) || (OSSL_PARAM_locate_const(types,
+                OSSL_PKEY_PARAM_PRIV_KEY) == NULL) ||
+                (EVP_PKEY_fromdata_init(ctx) != 1) ||
+                (EVP_PKEY_fromdata(ctx, &k3, selection, pubParams) != 1);
             if (err) PRINT_ERR_MSG("Public key import failed");
         }
         if (err == 0) {

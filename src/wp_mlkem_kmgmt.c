@@ -632,6 +632,10 @@ static const OSSL_PARAM* wp_mlkem_key_types(int selection)
 
 static const OSSL_PARAM* wp_mlkem_import_types(int selection)
 {
+    /* A private selection also accepts a supplied public key. */
+    if ((selection & OSSL_KEYMGMT_SELECT_PRIVATE_KEY) != 0) {
+        selection |= OSSL_KEYMGMT_SELECT_PUBLIC_KEY;
+    }
     return wp_mlkem_key_types(selection);
 }
 

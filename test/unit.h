@@ -644,7 +644,6 @@ int test_ecx_x25519_raw_priv_roundtrip(void *data);
 int test_ecx_x25519_get_params_stale_ret(void *data);
 int test_ecx_import_zero_priv(void *data);
 int test_ecx_import_short_pub(void *data);
-int test_ecx_import_pub_with_priv_selection(void *data);
 #endif /* WP_HAVE_X25519 */
 int test_ecx_dup(void *data);
 int test_ecx_shared_key_first_use(void *data);
@@ -656,6 +655,7 @@ int test_ecx_x_security_bits(void *data);
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+int test_ecx_import_pub_with_priv_selection(void *data);
 int test_ecx_default_digest(void *data);
 int test_ecx_encoder_import_object(void *data);
 #endif
