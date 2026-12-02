@@ -1186,6 +1186,7 @@ int test_ecx_import_short_pub(void *data)
     OPENSSL_free(buf);
     return err;
 }
+
 #endif /* WP_HAVE_X25519 */
 
 int test_ecx_dup(void *data)
@@ -1731,6 +1732,123 @@ int test_ecx_x_security_bits(void *data)
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+/* OpenSSL's hybrid KEM imports a public key with DOMAIN|PRIVATE selection.
+ * All ECX algorithms share this import path. */
+int test_ecx_import_pub_with_priv_selection(void *data)
+{
+    static const char* names[] = {
+#ifdef WP_HAVE_X25519
+        "X25519",
+#endif
+#ifdef WP_HAVE_X448
+        "X448",
+#endif
+#ifdef WP_HAVE_ED25519
+        "ED25519",
+#endif
+#ifdef WP_HAVE_ED448
+        "ED448",
+#endif
+    };
+    const int selection = OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS |
+        OSSL_KEYMGMT_SELECT_PRIVATE_KEY;
+    size_t i;
+    int err = 0;
+
+    (void)data;
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(names)); i++) {
+        EVP_PKEY *source = EVP_PKEY_Q_keygen(osslLibCtx, NULL, names[i]);
+        EVP_PKEY *imported = NULL;
+        EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, names[i], NULL);
+        unsigned char pub[57], out[57]; /* Ed448 has the largest public key. */
+        size_t pubLen = sizeof(pub), outLen = sizeof(out);
+        const OSSL_PARAM *types;
+        OSSL_PARAM params[2];
+
+        PRINT_MSG("%s public import with private-key selection", names[i]);
+        err = (source == NULL) || (ctx == NULL) ||
+            (EVP_PKEY_get_raw_public_key(source, pub, &pubLen) != 1);
+        if (err == 0) {
+            types = EVP_PKEY_fromdata_settable(ctx, selection);
+            err = (OSSL_PARAM_locate_const(types, OSSL_PKEY_PARAM_PUB_KEY) ==
+                NULL) || (OSSL_PARAM_locate_const(types,
+                OSSL_PKEY_PARAM_PRIV_KEY) == NULL);
+        }
+        if (err == 0) {
+            params[0] = OSSL_PARAM_construct_octet_string(
+                OSSL_PKEY_PARAM_PUB_KEY, pub, pubLen);
+            params[1] = OSSL_PARAM_construct_end();
+            err = (EVP_PKEY_fromdata_init(ctx) != 1) ||
+                (EVP_PKEY_fromdata(ctx, &imported, selection, params) != 1) ||
+                (EVP_PKEY_get_raw_public_key(imported, out, &outLen) != 1) ||
+                (outLen != pubLen) || (memcmp(out, pub, pubLen) != 0);
+        }
+        EVP_PKEY_free(imported);
+        EVP_PKEY_CTX_free(ctx);
+        EVP_PKEY_free(source);
+    }
+
+    return err;
+}
+
+/* Ed keys mandate no digest (one-shot signing); X keys have no default. */
+int test_ecx_default_digest(void *data)
+{
+    static const struct {
+        const char* name;
+        int isEd;
+    } types[] = {
+#ifdef WP_HAVE_X25519
+        { "X25519", 0 },
+#endif
+#ifdef WP_HAVE_ED25519
+        { "ED25519", 1 },
+#endif
+#ifdef WP_HAVE_X448
+        { "X448", 0 },
+#endif
+#ifdef WP_HAVE_ED448
+        { "ED448", 1 },
+#endif
+    };
+    OSSL_LIB_CTX* libCtxs[2];
+    int err = 0;
+    size_t i, j;
+
+    (void)data;
+    libCtxs[0] = osslLibCtx;
+    libCtxs[1] = wpLibCtx;
+
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(types)); i++) {
+        for (j = 0; (err == 0) && (j < ARRAY_SIZE(libCtxs)); j++) {
+            char md[32] = "";
+            int rv;
+            int gettable;
+            EVP_PKEY* pkey = EVP_PKEY_Q_keygen(libCtxs[j], NULL,
+                types[i].name);
+
+            err = (pkey == NULL);
+            if (err == 0) {
+                rv = EVP_PKEY_get_default_digest_name(pkey, md, sizeof(md));
+                gettable = OSSL_PARAM_locate_const(
+                    EVP_PKEY_gettable_params(pkey),
+                    OSSL_PKEY_PARAM_MANDATORY_DIGEST) != NULL;
+                if ((rv != (types[i].isEd ? 2 : -2)) ||
+                        (types[i].isEd && (strcmp(md, "UNDEF") != 0)) ||
+                        ((j == 1) && (gettable != types[i].isEd))) {
+                    PRINT_MSG("%s default digest (%s): %d '%s' gettable %d",
+                        types[i].name, (j == 0) ? "OpenSSL" : "wolfProvider",
+                        rv, md, gettable);
+                    err = 1;
+                }
+            }
+            EVP_PKEY_free(pkey);
+        }
+    }
+
+    return err;
+}
+
 int test_ecx_encoder_import_object(void *data)
 {
     static const char* names[] = {

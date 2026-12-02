@@ -52,6 +52,15 @@
     #define WP_HAVE_PKCS8_ENC
 #endif
 
+/* This is the intended FIPS design: claim MD5, MD5-SHA1 and 3DES with
+ * fips=yes, return valid metadata, and fail loudly on attempts to use them.
+ * Do not drop legacy algorithm registration in FIPS builds, even when
+ * wolfCrypt compiles them out. WP_ALLOW_NON_FIPS is the explicit opt-in
+ * override. */
+#if defined(HAVE_FIPS) && !defined(WP_ALLOW_NON_FIPS)
+    #define WP_FIPS_DENY_LEGACY
+#endif
+
 #define WP_HAVE_DIGEST
 #if !defined(NO_MD5)
     #define WP_HAVE_MD5
@@ -124,6 +133,12 @@
 #endif
 #ifdef WOLFSSL_AES_COUNTER
     #define WP_HAVE_AESCTR
+#endif
+/* XTS init/set-key APIs need wolfSSL 5.6.6; none in the FIPS v5 boundary. */
+#if defined(WOLFSSL_AES_XTS) && (LIBWOLFSSL_VERSION_HEX >= 0x05006006) && \
+    (!defined(HAVE_FIPS) || \
+    (defined(HAVE_FIPS_VERSION_MAJOR) && HAVE_FIPS_VERSION_MAJOR >= 6))
+    #define WP_HAVE_AESXTS
 #endif
 #ifdef HAVE_AESGCM
     #define WP_HAVE_AESGCM

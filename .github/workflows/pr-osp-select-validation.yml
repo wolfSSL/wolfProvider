@@ -1,0 +1,87 @@
+name: PR OSP (label-selected, validation)
+
+# Run any nightly OSP / sweep job on a PR by adding a label. Add
+# `ci:<name>` (e.g. ci:hostap) to run that job, or `ci:all` for the
+# whole set. Add several at once and they run in ONE run per file:
+# the burst of label events collapses (cancel-in-progress) to a single
+# run whose select reads every current ci:* label. Re-add a label to
+# re-run after a push. workflow_dispatch `jobs` input is the off-PR
+# equivalent (space list, or "all").
+#
+# GitHub caps one workflow file at 50 referenced workflows, nested calls
+# included, so the jobs are split across pr-osp-select-network.yml,
+# pr-osp-select-auth-crypto.yml and pr-osp-select-validation.yml, by
+# their section in .github/workflows/README.md. Every label triggers
+# all three files.
+
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "space-separated job names, or 'all'"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+  actions: read
+
+concurrency:
+  group: pr-osp-select-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.p.outputs.run }}
+    steps:
+      - id: p
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          DISPATCH: ${{ github.event.inputs.jobs }}
+        run: |
+          sel=""
+          for l in $LABELS; do
+            case "$l" in
+              ci:*) sel="$sel ${l#ci:}" ;;
+            esac
+          done
+          [ -n "$DISPATCH" ] && sel="$sel $DISPATCH"
+          echo "run= $sel " >> "$GITHUB_OUTPUT"
+
+  debian-package:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' debian-package ')
+    uses: ./.github/workflows/debian-package.yml
+  libacvp-pqc:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' libacvp-pqc ')
+    uses: ./.github/workflows/libacvp-pqc.yml
+  openssl-version:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' openssl-version ')
+    uses: ./.github/workflows/openssl-version.yml
+  static-analysis:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' static-analysis ')
+    uses: ./.github/workflows/static-analysis.yml
+  multi-compiler:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' multi-compiler ')
+    uses: ./.github/workflows/nightly-multi-compiler.yml
+  musl:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' musl ')
+    uses: ./.github/workflows/musl.yml
+  fips-ready:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' fips-ready ')
+    uses: ./.github/workflows/nightly-fips-ready.yml
+  perf:
+    needs: select
+    if: contains(needs.select.outputs.run, ' all ') || contains(needs.select.outputs.run, ' perf ')
+    uses: ./.github/workflows/perf-regression.yml

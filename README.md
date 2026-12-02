@@ -34,6 +34,12 @@ Information on how to configure, build, and test wolfProvider can be found here:
     * ECB, CBC, CTR, CFB, CTS
     * GCM, CCM (AEAD)
     * Key Wrap
+    * XTS (128, 256-bit keys). Needs wolfSSL 5.6.6+ configured with
+      `--enable-aesxts` and a non-FIPS or FIPS v6+ build. Supply a new tweak
+      through cipher initialization for each data unit, then pass the entire
+      data unit in one call. Duplicate key halves are rejected on encrypt, as
+      in OpenSSL. On decrypt, wolfCrypt rejects them in FIPS builds, and in
+      5.9.2+ unless `WC_AES_XTS_ALLOW_DUPLICATE_KEYS` is set.
 * 3DES-CBC
 
 ### MACs
@@ -72,9 +78,12 @@ from a named group or existing parameters accepts a generator only when the
 parameters already have it. A non-zero `priv_len` is refused because wolfSSL
 takes the private key length from the group.
 
+Key exchange refuses the X9.42 KDF (`X942KDF-ASN1`) because wolfCrypt has no
+X9.42 KDF, so CMS with DH recipients is not supported.
+
 ### ECC
 * ECDSA (signing, verification)
-* ECDH (key exchange)
+* ECDH (key exchange, optional X9.63 KDF as used by CMS)
 * Key generation
 * Curves: P-192, P-224, P-256, P-384, P-521
 

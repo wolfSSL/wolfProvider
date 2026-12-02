@@ -78,8 +78,8 @@
 
 
 #ifdef TEST_MULTITHREADED
-#define PRINT_MSG(str)
-#define PRINT_ERR_MSG(str)
+#define PRINT_MSG(...)
+#define PRINT_ERR_MSG(...)
 #else
 #define PRINT_MSG(str, ...)     printf("MSG: " str "\n", ##__VA_ARGS__)
 #define PRINT_ERR_MSG(str, ...) printf("ERR: " str "\n", ##__VA_ARGS__)
@@ -117,6 +117,9 @@ typedef struct TEST_CASE {
 
 int test_logging(void *data);
 int test_ct_masks(void *data);
+int test_fips_legacy_algorithms(void *data);
+int test_fips_legacy_kdfs(void *data);
+int test_fips_legacy_key_decrypt(void *data);
 
 #define WP_VALGRIND_TEST 0x1
 
@@ -230,6 +233,10 @@ int test_des3_cbc_large_update(void *data);
 int test_des3_tls_cbc(void *data);
 #endif
 
+#ifdef HAVE_AES_KEYWRAP
+int test_aes_wrap_size_query(void *data);
+#endif
+
 #ifdef WP_HAVE_AESECB
 
 int test_aes128_ecb(void *data);
@@ -303,8 +310,11 @@ int test_aes_gcm_final_no_update_no_iv(void *data);
 #ifndef WOLFSSL_AESGCM_STREAM
 int test_aes_gcm_single_update(void *data);
 #endif
-
 #endif /* WP_HAVE_AESGCM */
+
+#if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
+int test_aes_aead_ctx_copy(void *data);
+#endif
 
 #ifdef WP_HAVE_AESCCM
 
@@ -329,6 +339,15 @@ int test_aes_cts_modes(void *data);
 int test_aes128_cts_one_block(void *data);
 int test_aes128_cts_split_init(void *data);
 int test_aes128_cts_one_block_split_init(void *data);
+
+#endif
+
+#ifdef WP_HAVE_AESXTS
+
+int test_aes_xts(void *data);
+int test_aes_xts_limits(void *data);
+int test_aes_xts_ctx(void *data);
+int test_aes_xts_params(void *data);
 
 #endif
 
@@ -392,6 +411,7 @@ int test_pkey_dec_rsa(EVP_PKEY *pkey, unsigned char *msg, size_t msgLen,
 int test_rsa_sign_sha1(void *data);
 int test_rsa_sign_verify_pkcs1(void *data);
 int test_rsa_sign_verify_recover_pkcs1(void *data);
+int test_rsa_verify_recover(void *data);
 int test_rsa_sign_verify_pss(void *data);
 int test_rsa_sign_verify_x931(void *data);
 int test_rsa_enc_dec_pkcs1(void *data);
@@ -442,9 +462,6 @@ int test_dh_encoder_import_object(void *data);
 int test_dh_krb5_keygen(void *data);
 int test_dh_pad(void *data);
 int test_dh_derive_small_buffer(void *data);
-#if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
-int test_dh_x963_kdf(void *data);
-#endif
 int test_dh_fromdata_oversize(void *data);
 int test_dh_param_check_explicit(void *data);
 int test_dh_import_group_no_nul(void *data);
@@ -473,6 +490,7 @@ int test_eckeygen_p224(void *data);
 #ifdef WP_HAVE_EC_P256
 int test_eckeygen_p256(void *data);
 int test_ecc_p256_get_params_stale_ret(void *data);
+int test_ecc_get_order(void *data);
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P384
@@ -549,6 +567,10 @@ int test_ecc_encode_epki(void *data);
 int test_ecdh_p256(void *data);
 #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
 int test_ecdh_x963_kdf(void *data);
+#endif
+#if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
+    defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && !defined(OPENSSL_NO_CMS)
+int test_ecdh_cms_kari(void *data);
 #endif
 #endif /* WP_HAVE_EC_P256 */
 #ifdef WP_HAVE_EC_P384
@@ -644,6 +666,8 @@ int test_ecx_x_security_bits(void *data);
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+int test_ecx_import_pub_with_priv_selection(void *data);
+int test_ecx_default_digest(void *data);
 int test_ecx_encoder_import_object(void *data);
 #endif
 
