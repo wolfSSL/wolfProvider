@@ -27,12 +27,7 @@
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
 
-#include <wolfssl/wolfcrypt/hash.h>
-
-/* Mirror the fallback used in src/wp_ecdsa_sig.c for wolfSSL < v5.9.1. */
-#ifndef WC_MIN_DIGEST_SIZE
-#define WC_MIN_DIGEST_SIZE 20
-#endif
+#include <wolfprovider/internal.h>
 
 #ifdef WP_HAVE_ECC
 
@@ -605,6 +600,84 @@ int test_ecc_p256_get_params_stale_ret(void *data)
 
     EVP_PKEY_free(key);
     EVP_PKEY_CTX_free(ctx);
+    return err;
+}
+
+/* The order from wolfProvider must match the one from the OpenSSL default
+ * provider. xmlsec reads it to size ECDSA signatures in XML. */
+static int test_ecc_get_order_curve(const char* curve)
+{
+    int err = 0;
+    EVP_PKEY* wpKey = NULL;
+    EVP_PKEY* osslKey = NULL;
+    BIGNUM* wpOrder = NULL;
+    BIGNUM* osslOrder = NULL;
+    BIGNUM* bufOrder = NULL;
+    unsigned char buf[128];
+    OSSL_PARAM params[2];
+
+    PRINT_MSG("Get the order of %s", curve);
+
+    wpKey = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "EC", curve);
+    osslKey = EVP_PKEY_Q_keygen(osslLibCtx, NULL, "EC", curve);
+    if ((wpKey == NULL) || (osslKey == NULL)) {
+        PRINT_ERR_MSG("Key generation failed for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(wpKey, OSSL_PKEY_PARAM_EC_ORDER,
+            &wpOrder) != 1)) {
+        PRINT_ERR_MSG("No order from wolfProvider for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(osslKey,
+            OSSL_PKEY_PARAM_EC_ORDER, &osslOrder) != 1)) {
+        PRINT_ERR_MSG("No order from OpenSSL for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (BN_cmp(wpOrder, osslOrder) != 0)) {
+        PRINT_ERR_MSG("Order differs from OpenSSL for %s", curve);
+        err = 1;
+    }
+    /* A larger buffer that was not cleared must still give the right order. */
+    if (err == 0) {
+        memset(buf, 0xff, sizeof(buf));
+        params[0] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_EC_ORDER, buf,
+            sizeof(buf));
+        params[1] = OSSL_PARAM_construct_end();
+        if ((EVP_PKEY_get_params(wpKey, params) != 1) ||
+                (OSSL_PARAM_get_BN(&params[0], &bufOrder) != 1) ||
+                (BN_cmp(bufOrder, osslOrder) != 0)) {
+            PRINT_ERR_MSG("Order wrong in a larger uncleared buffer for %s",
+                curve);
+            err = 1;
+        }
+    }
+
+    BN_free(bufOrder);
+    BN_free(osslOrder);
+    BN_free(wpOrder);
+    EVP_PKEY_free(osslKey);
+    EVP_PKEY_free(wpKey);
+    return err;
+}
+
+int test_ecc_get_order(void *data)
+{
+    int err = 0;
+
+    (void)data;
+
+    err = test_ecc_get_order_curve("P-256");
+#ifdef WP_HAVE_EC_P384
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-384");
+    }
+#endif
+#ifdef WP_HAVE_EC_P521
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-521");
+    }
+#endif
     return err;
 }
 #endif /* WP_HAVE_EC_P256 */
@@ -2029,17 +2102,19 @@ int test_ecdsa_p256_pkey(void *data)
     return err;
 }
 
-/* Raw EVP_PKEY_verify must reject inputs below WC_MIN_DIGEST_SIZE. */
+/* Raw ECDSA sign and verify must reject inputs below wolfSSL's minimums. */
 int test_ecdsa_verify_undersized_hash(void *data)
 {
-    /* Boundaries track WC_MIN_DIGEST_SIZE so the assertions stay valid for
-     * whatever hash set the wolfSSL build enabled (typically 20 for SHA-1,
-     * but 16 when MD5 is on or 28+ in FIPS 186-5 builds). */
-    static const size_t sizes[]      = { 0,
-                                         WC_MIN_DIGEST_SIZE - 1,
-                                         WC_MIN_DIGEST_SIZE,
-                                         WC_MAX_DIGEST_SIZE };
-    static const int    expectFail[] = { 1, 1, 0, 0 };
+    /* Minimums vary with the hash set and FIPS level, e.g. 16 with MD5. */
+    static const size_t verifySizes[] = { 0,
+                                          WC_MIN_DIGEST_SIZE_FOR_VERIFY - 1,
+                                          WC_MIN_DIGEST_SIZE_FOR_VERIFY,
+                                          WC_MAX_DIGEST_SIZE };
+    static const size_t signSizes[]   = { 0,
+                                          WC_MIN_DIGEST_SIZE_FOR_SIGN - 1,
+                                          WC_MIN_DIGEST_SIZE_FOR_SIGN,
+                                          WC_MAX_DIGEST_SIZE };
+    static const int    expectFail[]  = { 1, 1, 0, 0 };
     int err;
     size_t i;
     EVP_PKEY *pkey = NULL;
@@ -2056,26 +2131,28 @@ int test_ecdsa_verify_undersized_hash(void *data)
         err = pkey == NULL;
     }
 
-    for (i = 0; (err == 0) && (i < sizeof(sizes)/sizeof(sizes[0])); i++) {
-        PRINT_MSG("verify tbsLen=%zu", sizes[i]);
+    for (i = 0; (err == 0) && (i < sizeof(verifySizes)/sizeof(verifySizes[0]));
+            i++) {
+        PRINT_MSG("verify tbsLen=%zu", verifySizes[i]);
         ecdsaSigLen = sizeof(ecdsaSig);
-        err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, sizes[i], ecdsaSig,
-                                 &ecdsaSigLen);
+        err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, verifySizes[i],
+                                 ecdsaSig, &ecdsaSigLen);
         if (err == 0) {
-            int verifyErr = test_pkey_verify_ecc(pkey, wpLibCtx, buf, sizes[i],
-                                                 ecdsaSig, ecdsaSigLen);
+            int verifyErr = test_pkey_verify_ecc(pkey, wpLibCtx, buf,
+                                                 verifySizes[i], ecdsaSig,
+                                                 ecdsaSigLen);
             err = (verifyErr != 0) != expectFail[i];
         }
     }
 
-    /* Same minimum applies on the sign side: wolfProvider must refuse to
-     * produce a raw signature it would later refuse to verify. */
-    for (i = 0; (err == 0) && (i < sizeof(sizes)/sizeof(sizes[0])); i++) {
+    /* The sign minimum is never below the verify minimum. */
+    for (i = 0; (err == 0) && (i < sizeof(signSizes)/sizeof(signSizes[0]));
+            i++) {
         int signErr;
-        PRINT_MSG("sign tbsLen=%zu", sizes[i]);
+        PRINT_MSG("sign tbsLen=%zu", signSizes[i]);
         ecdsaSigLen = sizeof(ecdsaSig);
-        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, sizes[i], ecdsaSig,
-                                     &ecdsaSigLen);
+        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, signSizes[i],
+                                     ecdsaSig, &ecdsaSigLen);
         err = (signErr != 0) != expectFail[i];
     }
 
@@ -3661,36 +3738,40 @@ static int test_ec_derive_off_curve_peer(void)
 #endif /* WP_HAVE_ECDH */
 
 /*
- * A truncated PEM (header only) must be rejected without an out-of-bounds read
- * in wp_pem2der_convert (base64Data past the buffer / base64Len underflow).
+ * Reject truncated PEM without reading past the input. The longer cases
+ * reach the footer search in wp_pem2der_convert rather than the header guard.
  */
 int test_ec_decode_short_pem(void *data)
 {
     int err = 0;
-    OSSL_DECODER_CTX *dctx = NULL;
-    EVP_PKEY *pkey = NULL;
-    static const char shortPem[] = "-----BEGIN EC PARAMETERS-----\n";
-    const unsigned char *p = (const unsigned char *)shortPem;
-    size_t pLen = sizeof(shortPem) - 1;
+    static const char* shortPem[] = {
+        "-----BEGIN EC PARAMETERS-----\n",
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n",
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END"
+    };
+    size_t i;
 
     (void)data;
 
-    dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "PEM", NULL, "EC",
-        EVP_PKEY_KEY_PARAMETERS, wpLibCtx, NULL);
-    if (dctx == NULL) {
-        err = 1;
-    }
-    if (err == 0) {
-        /* Truncated PEM simply fails to decode; must not read out of bounds. */
-        (void)OSSL_DECODER_from_data(dctx, &p, &pLen);
-        if (pkey != NULL) {
-            PRINT_ERR_MSG("Truncated PEM unexpectedly produced a key");
+    for (i = 0; !err && (i < sizeof(shortPem) / sizeof(shortPem[0])); i++) {
+        OSSL_DECODER_CTX* dctx;
+        EVP_PKEY* pkey = NULL;
+        const unsigned char* p = (const unsigned char*)shortPem[i];
+        size_t pLen = XSTRLEN(shortPem[i]);
+
+        ERR_clear_error();
+        dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "PEM", NULL, "EC",
+            EVP_PKEY_KEY_PARAMETERS, wpLibCtx, "provider=wolfprov");
+        err = (dctx == NULL);
+        if (!err && ((OSSL_DECODER_from_data(dctx, &p, &pLen) != 0) ||
+                (pkey != NULL))) {
+            PRINT_ERR_MSG("Truncated PEM unexpectedly decoded");
             err = 1;
         }
+        OSSL_DECODER_CTX_free(dctx);
+        EVP_PKEY_free(pkey);
+        ERR_clear_error();
     }
-
-    OSSL_DECODER_CTX_free(dctx);
-    EVP_PKEY_free(pkey);
     return err;
 }
 
