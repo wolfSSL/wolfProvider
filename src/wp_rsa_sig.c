@@ -280,6 +280,11 @@ static wp_RsaSigCtx* wp_rsa_ctx_new(WOLFPROV_CTX* provCtx,
             ctx->propQuery = p;
             ctx->provCtx = provCtx;
             ctx->libCtx = provCtx->libCtx;
+#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
+            ctx->hash.type = WC_HASH_TYPE_NONE;
+#else
+            ctx->hashType = WC_HASH_TYPE_NONE;
+#endif
             /* No PSS restrictions from a key yet. */
             ctx->minSaltLen = -1;
         }
@@ -1576,15 +1581,6 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
             ok = 0;
         }
     }
-    if (ok && (rout == NULL)) {
-        *routlen = (size_t)keyLen;
-        WOLFPROV_LEAVE(WP_LOG_COMP_RSA, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
-        return 1;
-    }
-    if (ok && (sig == NULL)) {
-        ok = 0;
-    }
-
     if (ok && (ctx->padMode != RSA_PKCS1_PADDING) &&
             (ctx->padMode != RSA_NO_PADDING)) {
         WOLFPROV_ERROR_MSG(WP_LOG_COMP_RSA, "Only PKCS1 and no padding"
@@ -1592,15 +1588,23 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
         ok = 0;
     }
 
-    if (ok && ((!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(routsize)))) {
-        ok = 0;
-    }
     if (ok) {
 #if LIBWOLFSSL_VERSION_HEX >= 0x05007004
         hashType = ctx->hash.type;
 #else
         hashType = ctx->hashType;
 #endif
+        if ((ctx->padMode == RSA_NO_PADDING) &&
+                (hashType != WC_HASH_TYPE_NONE)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_PADDING_MODE);
+            ok = 0;
+        }
+    }
+    if (ok && (rout != NULL) && ((sig == NULL) ||
+            (!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(routsize)))) {
+        ok = 0;
+    }
+    if (ok && (rout != NULL)) {
         outLen = (word32)routsize;
         if (hashType != WC_HASH_TYPE_NONE) {
             decrypted = (unsigned char*)OPENSSL_malloc(keyLen);
@@ -1611,10 +1615,10 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
             outLen = (word32)keyLen;
         }
     }
-    if (ok && (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1)) {
+    if (ok && (rout != NULL) && (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1)) {
         ok = 0;
     }
-    if (ok) {
+    if (ok && (rout != NULL)) {
         if (ctx->padMode == RSA_NO_PADDING) {
             rc = wc_RsaDirect((byte*)sig, (word32)sigLen, out, &outLen,
                 wp_rsa_get_key(ctx->rsa), RSA_PUBLIC_DECRYPT, &ctx->rng);
@@ -1645,7 +1649,7 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
         }
     }
     if (ok) {
-        *routlen = (size_t)rc;
+        *routlen = (rout == NULL) ? (size_t)keyLen : (size_t)rc;
     }
 
     OPENSSL_free(decrypted);

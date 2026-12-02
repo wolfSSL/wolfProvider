@@ -935,10 +935,21 @@ int test_rsa_verify_recover(void *data)
             err = EVP_PKEY_verify_recover(ctx, rout, &routLen, badSig[j],
                 sigLen) == 1;
         }
+        /* A configured digest precludes switching to no padding. */
+        if (err == 0) {
+            err = EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) > 0;
+            ERR_clear_error();
+        }
         /* No padding. */
         if (err == 0) {
             err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
                 (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) <= 0);
+        }
+        /* A size query still works with no input or configured digest. */
+        if (err == 0) {
+            routLen = 0;
+            err = (EVP_PKEY_verify_recover(ctx, NULL, &routLen, NULL, 0) != 1) ||
+                (routLen != sizeof(rout));
         }
         if ((err == 0) && (libCtxs[i] == wpLibCtx)) {
             routLen = sizeof(rout) - 1;
@@ -951,6 +962,10 @@ int test_rsa_verify_recover(void *data)
                 sigLen) != 1) || (routLen != sizeof(rout)) ||
                 ((i == 1) && (memcmp(rout, noPad, sizeof(rout)) != 0));
             memcpy(noPad, rout, sizeof(rout));
+        }
+        if (err == 0) {
+            err = EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) > 0;
+            ERR_clear_error();
         }
         EVP_PKEY_CTX_free(ctx);
     }
