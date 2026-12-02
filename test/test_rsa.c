@@ -1709,6 +1709,7 @@ int test_rsa_verify_short_sig(void *data)
     unsigned char msg[] = { 0x00, 0x65 };
     unsigned char tbs[sizeof(sha256Prefix) + 32];
     unsigned char sig[256];
+    unsigned char raw[256], recovered[256];
     size_t sigLen = sizeof(sig);
     const unsigned char *p = rsa_key_der_2048;
     OSSL_LIB_CTX *libCtxs[] = { osslLibCtx, wpLibCtx };
@@ -1731,6 +1732,16 @@ int test_rsa_verify_short_sig(void *data)
     if (err == 0) {
         err = (sigLen != sizeof(sig)) || (sig[0] != 0x00);
     }
+    if (err == 0) {
+        EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(osslLibCtx, pkey, NULL);
+        size_t len = sizeof(raw);
+
+        err = (ctx == NULL) || (EVP_PKEY_verify_recover_init(ctx) != 1) ||
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) <= 0) ||
+            (EVP_PKEY_verify_recover(ctx, raw, &len, sig, sigLen) != 1) ||
+            (len != sizeof(raw));
+        EVP_PKEY_CTX_free(ctx);
+    }
     for (i = 0; (err == 0) && (i < 2); i++) {
         /* No digest, DigestInfo as tbs, leading zero stripped (OpenPGP). */
         err = test_pkey_verify(pkey, libCtxs[i], tbs, sizeof(tbs), sig + 1,
@@ -1750,6 +1761,36 @@ int test_rsa_verify_short_sig(void *data)
             err = test_digest_verify(pkey, libCtxs[i], msg, sizeof(msg),
                 "SHA256", NULL, sig + 1, sigLen - 1, RSA_PKCS1_PADDING,
                 0) != 1;
+        }
+        if (err == 0) {
+            err = test_pkey_verify(pkey, libCtxs[i], raw, sizeof(raw), sig + 1,
+                sigLen - 1, RSA_NO_PADDING, NULL, NULL);
+        }
+        if (err == 0) {
+            EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libCtxs[i], pkey,
+                NULL);
+            size_t len = sizeof(recovered);
+
+            err = (ctx == NULL) || (EVP_PKEY_verify_recover_init(ctx) != 1) ||
+                (EVP_PKEY_verify_recover(ctx, recovered, &len, sig + 1,
+                    sigLen - 1) != 1) || (len != sizeof(tbs)) ||
+                (memcmp(recovered, tbs, sizeof(tbs)) != 0);
+            if (err == 0) {
+                len = sizeof(recovered);
+                err = (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) <= 0) ||
+                    (EVP_PKEY_verify_recover(ctx, recovered, &len, sig + 1,
+                        sigLen - 1) != 1) || (len != sizeof(raw)) ||
+                    (memcmp(recovered, raw, sizeof(raw)) != 0);
+            }
+            if (err == 0) {
+                len = sizeof(recovered);
+                err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
+                    (EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0) ||
+                    (EVP_PKEY_verify_recover(ctx, recovered, &len, sig + 1,
+                        sigLen - 1) > 0);
+                ERR_clear_error();
+            }
+            EVP_PKEY_CTX_free(ctx);
         }
     }
 

@@ -1455,6 +1455,18 @@ static int wp_rsa_verify_x931(wp_RsaSigCtx* ctx, const unsigned char* sig,
     return ok;
 }
 
+/* Restore leading zero bytes stripped from a nonempty, short signature. */
+static unsigned char* wp_rsa_pad_short_sig(const unsigned char* sig,
+    size_t sigLen, size_t keyLen)
+{
+    unsigned char* padded = (unsigned char*)OPENSSL_zalloc(keyLen);
+
+    if (padded != NULL) {
+        XMEMCPY(padded + keyLen - sigLen, sig, sigLen);
+    }
+    return padded;
+}
+
 /**
  * Verify an RSA signature.
  *
@@ -1484,22 +1496,25 @@ static int wp_rsa_verify(wp_RsaSigCtx* ctx, const unsigned char* sig,
         unsigned char* padded = NULL;
         int keyLen = wc_RsaEncryptSize(wp_rsa_get_key(ctx->rsa));
 
-        /* Like RSA_public_decrypt, accept short PKCS#1 v1.5 signatures without
-         * a digest (e.g. OpenPGP MPIs); RSA_verify requires full length. */
-        if ((ctx->padMode == RSA_PKCS1_PADDING) &&
+        if ((sig == NULL) || (sigLen == 0) || (keyLen <= 0) ||
+                (sigLen > (size_t)keyLen)) {
+            ok = 0;
+        }
+        /* Like RSA_public_decrypt, accept short signatures without a digest
+         * for PKCS#1 v1.5 and no padding. */
+        else if (((ctx->padMode == RSA_PKCS1_PADDING) ||
+                (ctx->padMode == RSA_NO_PADDING)) &&
 #if LIBWOLFSSL_VERSION_HEX >= 0x05007004
                 (ctx->hash.type == WC_HASH_TYPE_NONE) &&
 #else
                 (ctx->hashType == WC_HASH_TYPE_NONE) &&
 #endif
-                (sig != NULL) && (keyLen > 0) && (sigLen > 0) &&
                 (sigLen < (size_t)keyLen)) {
-            padded = (unsigned char*)OPENSSL_zalloc(keyLen);
+            padded = wp_rsa_pad_short_sig(sig, sigLen, (size_t)keyLen);
             if (padded == NULL) {
                 ok = 0;
             }
             else {
-                XMEMCPY(padded + keyLen - sigLen, sig, sigLen);
                 sig = padded;
                 sigLen = (size_t)keyLen;
             }
@@ -1591,6 +1606,7 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
     enum wc_HashType hashType = WC_HASH_TYPE_NONE;
     unsigned char* out = rout;
     unsigned char* decrypted = NULL;
+    unsigned char* padded = NULL;
     unsigned char encoded[MAX_DER_DIGEST_SZ];
 
     WOLFPROV_ENTER(WP_LOG_COMP_RSA, "wp_rsa_verify_recover");
@@ -1627,18 +1643,34 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
         }
     }
     if (ok && (rout != NULL) && ((sig == NULL) ||
-            (!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(routsize)))) {
+            (sigLen == 0) || (sigLen > (size_t)keyLen) ||
+            (!WP_FITS_WORD32(routsize)))) {
         ok = 0;
     }
     if (ok && (rout != NULL)) {
         outLen = (word32)routsize;
         if (hashType != WC_HASH_TYPE_NONE) {
-            decrypted = (unsigned char*)OPENSSL_malloc(keyLen);
-            if (decrypted == NULL) {
+            if (sigLen != (size_t)keyLen) {
                 ok = 0;
             }
-            out = decrypted;
-            outLen = (word32)keyLen;
+            if (ok) {
+                decrypted = (unsigned char*)OPENSSL_malloc(keyLen);
+                if (decrypted == NULL) {
+                    ok = 0;
+                }
+                out = decrypted;
+                outLen = (word32)keyLen;
+            }
+        }
+        else if (sigLen < (size_t)keyLen) {
+            padded = wp_rsa_pad_short_sig(sig, sigLen, (size_t)keyLen);
+            if (padded == NULL) {
+                ok = 0;
+            }
+            else {
+                sig = padded;
+                sigLen = (size_t)keyLen;
+            }
         }
     }
     if (ok && (rout != NULL) && (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1)) {
@@ -1679,6 +1711,7 @@ static int wp_rsa_verify_recover(wp_RsaSigCtx* ctx, unsigned char* rout,
     }
 
     OPENSSL_free(decrypted);
+    OPENSSL_free(padded);
     WOLFPROV_LEAVE(WP_LOG_COMP_RSA, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
 }
