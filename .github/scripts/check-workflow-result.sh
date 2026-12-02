@@ -1,7 +1,7 @@
 #!/bin/bash
 # check-workflow-result.sh
 #
-# Copyright (C) 2006-2025 wolfSSL Inc.
+# Copyright (C) 2006-2026 wolfSSL Inc.
 #
 # This file is part of wolfProvider.
 #
@@ -108,6 +108,7 @@ if [ "$WOLFPROV_FORCE_FAIL" = "WOLFPROV_FORCE_FAIL=1" ]; then
             ACTUAL_SORTED="${TEMP_DIR}/actual_sorted.txt"
             EXPECTED_SORTED="${TEMP_DIR}/expected_sorted.txt"
             OPTIONAL_SORTED="${TEMP_DIR}/optional_sorted.txt"
+            EXTRA_SORTED="${TEMP_DIR}/extra_sorted.txt"
             
             # Clean and sort both lists
             echo "$ACTUAL_FAILS" | tr ' ' '\n' | grep -v '^$' | sort > "$ACTUAL_SORTED"
@@ -121,11 +122,11 @@ if [ "$WOLFPROV_FORCE_FAIL" = "WOLFPROV_FORCE_FAIL=1" ]; then
             # Find missing in actual (in expected but not in actual)
             MISSING=$(comm -23 "$EXPECTED_SORTED" "$ACTUAL_SORTED" | tr '\n' ' ')
             # Find extra in actual (in actual but not in expected)
-            EXTRA=$(comm -13 "$EXPECTED_SORTED" "$ACTUAL_SORTED" | tr '\n' ' ')
+            comm -13 "$EXPECTED_SORTED" "$ACTUAL_SORTED" > "$EXTRA_SORTED"
             # Strip out optional failures
-            EXTRA=$(comm -23 "$EXTRA" "$OPTIONAL_SORTED" | tr '\n' ' ')
-            # List the optional failures
-            OPTIONAL_FAILS=$(comm -13 "$EXPECTED_SORTED" "$OPTIONAL_SORTED" | tr '\n' ' ')
+            EXTRA=$(comm -23 "$EXTRA_SORTED" "$OPTIONAL_SORTED" | tr '\n' ' ')
+            # List the optional failures that occurred
+            OPTIONAL_FAILS=$(comm -12 "$EXTRA_SORTED" "$OPTIONAL_SORTED" | tr '\n' ' ')
 
             # Clean up temporary files
             rm -rf "$TEMP_DIR"
@@ -294,6 +295,22 @@ if [ "$WOLFPROV_FORCE_FAIL" = "WOLFPROV_FORCE_FAIL=1" ]; then
             exit 1
         else
             echo "FAIL: iperf exited $TEST_RESULT but iperf-test.log is missing or does not show the credential encryption failure"
+            exit 1
+        fi
+    # ----- MOSQUITTO -----
+    elif [ "$TEST_SUITE" = "mosquitto" ]; then
+        # The broker must fail to create its TLS context
+        if [ "$TEST_RESULT" -ne 0 ] \
+            && [ -f "mosquitto-test.log" ] \
+            && grep -q 'Error: Unable to create TLS context' \
+                mosquitto-test.log; then
+            echo "PASS: mosquitto broker failed to create its TLS context as expected with force fail enabled"
+            exit 0
+        elif [ "$TEST_RESULT" -eq 0 ]; then
+            echo "FAIL: mosquitto tests unexpectedly succeeded with force fail enabled"
+            exit 1
+        else
+            echo "FAIL: mosquitto exited $TEST_RESULT but mosquitto-test.log is missing or does not show the TLS context failure"
             exit 1
         fi
     else

@@ -71,10 +71,21 @@ merge. Dispatch this workflow once to seed ghcr.
 
 ### Running a nightly job on a PR (label toggles)
 
-`pr-osp-select.yml` lets you pull any nightly job into a PR on demand —
-to fix or validate it before it has to wait for the next nightly. You
-toggle jobs with **labels**, not code edits; `nightly-osp.yml` and the
-per-app workflows stay untouched.
+The `pr-osp-select-*.yml` workflows let you pull any nightly job into a
+PR on demand — to fix or validate it before it has to wait for the next
+nightly. You toggle jobs with **labels**, not code edits;
+`nightly-osp.yml` and the per-app workflows stay untouched.
+
+GitHub limits one workflow file to 50 referenced workflows, nested calls
+included, so the jobs are split across three files by their section in
+[What runs in the nightly fan-out](#what-runs-in-the-nightly-fan-out).
+Every label triggers all three files.
+
+| File | Sections |
+|------|----------|
+| `pr-osp-select-network.yml` | Networking, VPN, file transfer; Web, messaging, libraries; Wireless |
+| `pr-osp-select-auth-crypto.yml` | Auth, identity, PKI, smart cards; TPM, disk crypto, hashing |
+| `pr-osp-select-validation.yml` | Internal validations + sweeps, and every job outside those tables (`multi-compiler`, `musl`, `perf`, `libacvp-pqc`) |
 
 | Label | Effect |
 |-------|--------|
@@ -96,13 +107,15 @@ drop the labels — nothing to revert in the tree.
 Off-PR equivalent (runs against a branch, no labels):
 
 ```bash
-gh workflow run pr-osp-select.yml --ref <branch> -f jobs="hostap curl"
-gh workflow run pr-osp-select.yml --ref <branch> -f jobs="all"
+gh workflow run pr-osp-select-network.yml --ref <branch> -f jobs="hostap curl"
+for f in network auth-crypto validation; do
+  gh workflow run pr-osp-select-$f.yml --ref <branch> -f jobs="all"
+done
 ```
 
 > Adding a brand-new OSP workflow? Append a matching label block to
-> `pr-osp-select.yml` (same `needs: select` + `if:` pattern) so it's
-> reachable via `ci:<name>`.
+> the `pr-osp-select-*.yml` file for its README section (same
+> `needs: select` + `if:` pattern) so it's reachable via `ci:<name>`.
 
 ### What runs in the nightly fan-out
 
@@ -170,6 +183,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 | `xmlsec.yml` | xmlsec | XML-DSig + XML-Enc (RSA-SHA256, AES-128/256-GCM) |
 | `libeac3.yml` | OpenEAC (eID auth) | ePassport BAC/PACE + EAC3 chip auth |
 | `librelp.yml` | rsyslog RELP transport | TLS session resumption (the recent FIPS 5.9.1 regression site) |
+| `mosquitto.yml` | Eclipse Mosquitto MQTT broker + client lib | broker TLS + TLS-PSK tests (certificate auth, CRL, PSK publish and bridge) |
 | `net-snmp.yml` | Net-SNMP | SNMPv3 USM (HMAC-SHA + AES priv) |
 | `qt5network5.yml` | Qt5 Network (QSslSocket) | Qt's TLS path through the wolfprov-backed libssl |
 | `systemd.yml` | systemd | journald-remote TLS, systemd-timesyncd NTS |
@@ -340,7 +354,7 @@ FIPS CAST code is compiled out of non-FIPS builds, so only the FIPS row
 exercises the DH-derive CAST that originally regressed.
 
 It runs nightly on its own cron, and can be pulled into a PR on demand by
-adding the `ci:perf` label (via `pr-osp-select.yml`, same as the OSP jobs).
+adding the `ci:perf` label (via `pr-osp-select-validation.yml`, same as the OSP jobs).
 
 Run it locally:
 
