@@ -42,14 +42,23 @@
 /* wolfProvider hardcodes the old OID values. */
 #define WOLFSSL_OLD_OID_SUM
 
-/* wc_DhParamsToDer, wc_DhPublicKeyDecode. */
+/* Match --enable-dh. wolfCrypt requires an explicit opt-in for FIPS v7+. */
+#undef NO_DH
+#ifndef HAVE_DH
+    #define HAVE_DH
+#endif
 #define WOLFSSL_DH_EXTRA
+/* A FIPS Ready build can select v7 after reading user_settings.h. */
+#if defined(WOLFSSL_FIPS_READY) || \
+    (defined(HAVE_FIPS_VERSION) && (HAVE_FIPS_VERSION >= 7))
+    #undef WC_DH_INITIAL_RUNTIME_ENABLEMENT
+    #define WC_DH_INITIAL_RUNTIME_ENABLEMENT 1
+#endif
 
 /* Required for RSA_PSS_SALTLEN_MAX. */
 #define WOLFSSL_PSS_LONG_SALT
 
-/* configure sets this for FIPS SP math builds. The bundle derives it from
- * OPENSSL_EXTRA, which the undef above removes. */
+/* Match the FIPS SP math build's sp_int layout after clearing OPENSSL_EXTRA. */
 #define WOLFSSL_SP_INT_NEGATIVE
 
 #ifdef _M_X64

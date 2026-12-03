@@ -134,10 +134,11 @@ pointed at the bundle. Unpack it alongside the other trees; the commands below
 assume `C:\src\wolfssl-fips`. `DLL Release|x64` and `DLL Debug|x64` are the
 approved FIPS configurations.
 
-Enable FIPS near the top of the bundle's `IDE\WIN10\user_settings.h`: for a
-commercial bundle set the `#if 0` over `HAVE_FIPS_VERSION 5` to `#if 1`, for
-FIPS-Ready uncomment `/* #define WOLFSSL_FIPS_READY */`. Each is tested on the
-line below it, so define it there and nowhere else in the file.
+Enable FIPS near the top of the bundle's `IDE\WIN10\user_settings.h`. For a
+commercial bundle, enable the block for the module shipped in that bundle and
+keep its supplied `HAVE_FIPS_VERSION` and related version macros. For FIPS
+Ready, enable the bundle's FIPS Ready selector (`WOLFSSL_FIPS_READY` where
+supplied).
 
 Copy `user_settings-fips.h` from this directory next to it and include it after
 the `#endif` closing `_WIN_USER_SETTINGS_H_`:
