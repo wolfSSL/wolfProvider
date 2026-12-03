@@ -239,6 +239,11 @@ static int wp_mlkem_kem_encapsulate(wp_MlKemCtx* ctx, unsigned char* out,
         WOLFPROV_LEAVE(WP_LOG_COMP_PQC, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), 0);
         return 0;
     }
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates hash state inside it: hold the key mutex. */
+    if (ok && (wp_lock(wp_mlkem_get_mutex(ctx->mlkem)) != 1)) {
+        ok = 0;
+    }
     if (ok) {
         int rc;
         MlKemKey* key = (MlKemKey*)wp_mlkem_get_key(ctx->mlkem);
@@ -250,6 +255,7 @@ static int wp_mlkem_kem_encapsulate(wp_MlKemCtx* ctx, unsigned char* out,
         else {
             rc = wc_MlKemKey_Encapsulate(key, out, secret, &ctx->rng);
         }
+        wp_unlock(wp_mlkem_get_mutex(ctx->mlkem));
         if (rc != 0) {
             ok = 0;
         }
@@ -318,9 +324,15 @@ static int wp_mlkem_kem_decapsulate(wp_MlKemCtx* ctx, unsigned char* out,
     if (ok && (inLen != ctSize)) {
         ok = 0;
     }
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates hash state inside it: hold the key mutex. */
+    if (ok && (wp_lock(wp_mlkem_get_mutex(ctx->mlkem)) != 1)) {
+        ok = 0;
+    }
     if (ok) {
         int rc = wc_MlKemKey_Decapsulate(
             (MlKemKey*)wp_mlkem_get_key(ctx->mlkem), out, in, (word32)inLen);
+        wp_unlock(wp_mlkem_get_mutex(ctx->mlkem));
         if (rc != 0) {
             ok = 0;
         }

@@ -190,9 +190,24 @@ jobs:
           export WOLFPROV_CONFIG_CFLAGS="${SAN_FLAGS}"
           export WOLFPROV_SKIP_TEST=1
 
+          # Run the PQC tests (incl. the ML-KEM/ML-DSA shared-key concurrency
+          # tests) under TSan on legs that meet the PQC floor: wolfSSL master
+          # or v5.9.2-stable+, the same check build-wolfprovider.sh applies.
+          # Older back-compat legs (v5.8.4-stable) build without PQC.
+          WOLFSSL_REF="${{ matrix.wolfssl_ref }}"
+          PQC_ARGS="--enable-pqc"
+          case "$WOLFSSL_REF" in
+            v*-stable)
+              if [ "$(printf '%s\n%s\n' v5.9.2-stable "$WOLFSSL_REF" \
+                      | sort -V | head -n1)" != "v5.9.2-stable" ]; then
+                PQC_ARGS=""
+              fi
+              ;;
+          esac
+
           OPENSSL_TAG=${{ needs.discover_versions.outputs.openssl_latest_ref }} \
           WOLFSSL_TAG=${{ matrix.wolfssl_ref }} \
-            ./scripts/build-wolfprovider.sh
+            ./scripts/build-wolfprovider.sh $PQC_ARGS
 
       - name: Push build dependencies
         uses: ./.github/actions/oras-build-deps-push

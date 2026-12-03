@@ -1512,4 +1512,147 @@ int test_mldsa_cross_provider_raw(void* data)
     return err;
 }
 
+/*
+ * Concurrency: threads share one key, each operation with its own context.
+ * The wolfCrypt key holds SHAKE state that signing and verifying update, so
+ * the provider must hold the key mutex. Run this under ThreadSanitizer - a
+ * plain pass proves little on its own.
+ */
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+
+#include <pthread.h>
+
+#define WP_MLDSA_CONC_THREADS   4
+#define WP_MLDSA_CONC_ITERS     30
+#define WP_MLDSA_CONC_SIG_SZ    4096    /* > ML-DSA-65 signature */
+
+/* Sign/verify API paths cycled by each worker (see wp_mldsa_conc_once). */
+static const int wp_mldsa_conc_modes[] = {
+    0, 1, 3,
+#ifdef WP_HAVE_SHA512
+    2, 4                                /* HashML-DSA needs SHA-512 */
+#endif
+};
+#define WP_MLDSA_CONC_MODES \
+    (int)(sizeof(wp_mldsa_conc_modes) / sizeof(wp_mldsa_conc_modes[0]))
+
+/* Per-thread state; pkey is deliberately shared by every worker. */
+typedef struct {
+    EVP_PKEY* pkey;
+    int       err;
+} wp_mldsa_conc_arg;
+
+/* Sign then verify once with the shared key. Each API path takes the key
+ * mutex at its own call site. mode 0: streamed pure ML-DSA (EVP_DigestSign),
+ * 1: one-shot EVP_PKEY_sign, 2: HashML-DSA with a SHA-512 pre-hash; 3 and 4
+ * repeat 1 and 2 deterministically, which takes the seeded signing branch. */
+static int wp_mldsa_conc_once(EVP_PKEY* pkey, int mode)
+{
+    static const unsigned char msg[] = "ML-DSA shared key";
+    unsigned char sig[WP_MLDSA_CONC_SIG_SZ];
+    size_t sigLen = sizeof(sig);
+    unsigned int det = 1;
+    OSSL_PARAM params[2];
+    OSSL_PARAM* signParams = NULL;
+    const char* md;
+    int err;
+
+    if (mode >= 3) {
+        params[0] = OSSL_PARAM_construct_uint(
+            OSSL_SIGNATURE_PARAM_DETERMINISTIC, &det);
+        params[1] = OSSL_PARAM_construct_end();
+        signParams = params;
+        mode -= 2;
+    }
+    md = (mode == 2) ? "SHA-512" : NULL;
+
+    if (mode == 1) {
+        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+
+        err = (ctx == NULL) || (EVP_PKEY_sign_init_ex(ctx, signParams) != 1) ||
+              (EVP_PKEY_sign(ctx, sig, &sigLen, msg, sizeof(msg)) != 1) ||
+              (EVP_PKEY_verify_init(ctx) != 1) ||
+              (EVP_PKEY_verify(ctx, sig, sigLen, msg, sizeof(msg)) != 1);
+        EVP_PKEY_CTX_free(ctx);
+    }
+    else {
+        EVP_MD_CTX* mdctx = EVP_MD_CTX_new();
+
+        err = (mdctx == NULL) ||
+              (EVP_DigestSignInit_ex(mdctx, NULL, md, wpLibCtx, NULL, pkey,
+                  signParams) != 1) ||
+              (EVP_DigestSign(mdctx, sig, &sigLen, msg, sizeof(msg)) != 1) ||
+              (EVP_DigestVerifyInit_ex(mdctx, NULL, md, wpLibCtx, NULL, pkey,
+                  NULL) != 1) ||
+              (EVP_DigestVerify(mdctx, sig, sigLen, msg, sizeof(msg)) != 1);
+        EVP_MD_CTX_free(mdctx);
+    }
+    return err;
+}
+
+/* Cycle through the sign/verify API paths on the shared key. */
+static void* wp_mldsa_conc_worker(void* arg)
+{
+    wp_mldsa_conc_arg* a = (wp_mldsa_conc_arg*)arg;
+    int err = 0;
+    int i;
+
+    for (i = 0; (err == 0) && (i < WP_MLDSA_CONC_ITERS); i++) {
+        err = wp_mldsa_conc_once(a->pkey,
+            wp_mldsa_conc_modes[i % WP_MLDSA_CONC_MODES]);
+    }
+
+    a->err = err;
+    return NULL;
+}
+
+int test_mldsa_concurrent_ops(void* data)
+{
+    int err;
+    EVP_PKEY* pkey = NULL;
+    wp_mldsa_conc_arg args[WP_MLDSA_CONC_THREADS];
+    pthread_t threads[WP_MLDSA_CONC_THREADS];
+    int created = 0;
+    int i;
+
+    (void)data;
+
+    PRINT_MSG("One ML-DSA-65 key shared by %d threads", WP_MLDSA_CONC_THREADS);
+    err = mldsa_keygen("ML-DSA-65", &pkey);
+    for (i = 0; (err == 0) && (i < WP_MLDSA_CONC_THREADS); i++) {
+        args[i].pkey = pkey;
+        args[i].err = 0;
+        if (pthread_create(&threads[i], NULL, wp_mldsa_conc_worker,
+                &args[i]) != 0) {
+            err = 1;
+        }
+        else {
+            created++;
+        }
+    }
+    for (i = 0; i < created; i++) {
+        pthread_join(threads[i], NULL);
+        if (args[i].err != 0) {
+            PRINT_ERR_MSG("Concurrent thread %d failed", i);
+            err = 1;
+        }
+    }
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+
+#else
+
+int test_mldsa_concurrent_ops(void* data)
+{
+    (void)data;
+
+    PRINT_MSG("No pthreads in this build - ML-DSA concurrency test not run");
+
+    return 0;
+}
+
+#endif /* HAVE_PTHREAD && !WP_SINGLE_THREADED */
+
 #endif /* WP_HAVE_MLDSA */

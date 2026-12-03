@@ -280,6 +280,7 @@ typedef struct wp_MlKemData wp_MlKemData;
 int wp_mlkem_up_ref(wp_MlKem* mlkem);
 void wp_mlkem_free(wp_MlKem* mlkem);
 void* wp_mlkem_get_key(wp_MlKem* mlkem);
+wolfSSL_Mutex* wp_mlkem_get_mutex(wp_MlKem* mlkem);
 const wp_MlKemData* wp_mlkem_get_data(const wp_MlKem* mlkem);
 word32 wp_mlkem_data_ct_size(const wp_MlKemData* data);
 /* ML-KEM shared secret size is a FIPS 203 constant (32 bytes) independent
@@ -323,6 +324,7 @@ typedef struct wp_MlxData {
 int wp_mlx_up_ref(wp_Mlx* mlx);
 void wp_mlx_free(wp_Mlx* mlx);
 void* wp_mlx_get_mlkem_key(wp_Mlx* mlx);
+wolfSSL_Mutex* wp_mlx_get_mutex(wp_Mlx* mlx);
 void* wp_mlx_get_classical_key(wp_Mlx* mlx);
 const wp_MlxData* wp_mlx_get_data(const wp_Mlx* mlx);
 int wp_mlx_has_pub(const wp_Mlx* mlx);
@@ -334,6 +336,7 @@ typedef struct wp_MlDsa wp_MlDsa;
 int wp_mldsa_up_ref(wp_MlDsa* mldsa);
 void wp_mldsa_free(wp_MlDsa* mldsa);
 void* wp_mldsa_get_key(wp_MlDsa* mldsa);
+wolfSSL_Mutex* wp_mldsa_get_mutex(wp_MlDsa* mldsa);
 int wp_mldsa_get_sig_size(const wp_MlDsa* mldsa);
 int wp_mldsa_has_private(const wp_MlDsa* mldsa);
 int wp_mldsa_get_level(wp_MlDsa* mldsa);

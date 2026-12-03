@@ -678,6 +678,8 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mlkem_import_mismatched_pubpriv, NULL),
     TEST_DECL(test_mlx_encap_decap, NULL),
     TEST_DECL(test_mlx_dup, NULL),
+    TEST_DECL(test_mlx_match, NULL),
+    TEST_DECL(test_mlkem_concurrent_ops, NULL),
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -704,6 +706,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mldsa_x509_sign_verify, NULL),
     TEST_DECL(test_mldsa_encoder_import_object, NULL),
     TEST_DECL(test_mldsa_cross_provider_raw, NULL),
+    TEST_DECL(test_mldsa_concurrent_ops, NULL),
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

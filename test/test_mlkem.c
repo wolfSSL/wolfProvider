@@ -1399,4 +1399,232 @@ int test_mlkem_cross_provider_raw(void* data)
     return err;
 }
 
+/* Largest hybrid public key: ML-KEM-1024 plus a P-384 point. */
+#define WP_MLX_MATCH_PUB_SZ     2048
+
+/* Import a public-only hybrid key from its encoding. */
+static int wp_test_mlx_import_pub(const char* name, unsigned char* pub,
+    size_t len, EVP_PKEY** pkey)
+{
+    int err;
+    EVP_PKEY_CTX* ctx;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, pub,
+        len);
+    params[1] = OSSL_PARAM_construct_end();
+    ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, name, NULL);
+    err = (ctx == NULL) || (EVP_PKEY_fromdata_init(ctx) != 1) ||
+          (EVP_PKEY_fromdata(ctx, pkey, EVP_PKEY_PUBLIC_KEY, params) != 1);
+    EVP_PKEY_CTX_free(ctx);
+    return err;
+}
+
+/*
+ * EVP_PKEY_eq on hybrid keys: equal to a key holding the same public key, and
+ * unequal when only one component (ML-KEM or classical) differs.
+ */
+int test_mlx_match(void* data)
+{
+    /* Where the two components meet in each group's public encoding:
+     * X25519MLKEM768 puts ML-KEM first, the NIST-curve groups the point. */
+    static const struct {
+        const char* name;
+        size_t split;
+    } groups[] = {
+        { "X25519MLKEM768",     WC_ML_KEM_768_PUBLIC_KEY_SIZE },
+        { "SecP256r1MLKEM768",  65 },
+        { "SecP384r1MLKEM1024", 97 },
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < sizeof(groups) / sizeof(groups[0])); i++) {
+        EVP_PKEY* k = NULL;
+        EVP_PKEY* k2 = NULL;
+        unsigned char* pub = NULL;
+        unsigned char* pub2 = NULL;
+        size_t pubLen = 0;
+        size_t pub2Len = 0;
+        size_t split = groups[i].split;
+        unsigned char mix[WP_MLX_MATCH_PUB_SZ];
+        int v;
+
+        PRINT_MSG("EVP_PKEY_eq on %s", groups[i].name);
+        err = wp_test_mlx_keygen(groups[i].name, &k);
+        if (err == 0) {
+            err = wp_test_mlx_keygen(groups[i].name, &k2);
+        }
+        if (err == 0) {
+            err = mlkem_get_pub(k, &pub, &pubLen);
+        }
+        if (err == 0) {
+            err = mlkem_get_pub(k2, &pub2, &pub2Len);
+        }
+        if (err == 0) {
+            err = (pubLen != pub2Len) || (pubLen > sizeof(mix)) ||
+                  (split >= pubLen);
+        }
+        /* v 0: k's own public key; v 1 and 2: one component from k2. */
+        for (v = 0; (err == 0) && (v < 3); v++) {
+            EVP_PKEY* m = NULL;
+
+            memcpy(mix, pub, pubLen);
+            if (v == 1) {
+                memcpy(mix, pub2, split);
+            }
+            else if (v == 2) {
+                memcpy(mix + split, pub2 + split, pubLen - split);
+            }
+            err = wp_test_mlx_import_pub(groups[i].name, mix, pubLen, &m);
+            /* Exactly 1 for the same key, exactly 0 (not an error) else. */
+            if ((err == 0) && (EVP_PKEY_eq(k, m) != ((v == 0) ? 1 : 0))) {
+                PRINT_ERR_MSG("%s: EVP_PKEY_eq wrong for variant %d",
+                    groups[i].name, v);
+                err = 1;
+            }
+            EVP_PKEY_free(m);
+        }
+
+        OPENSSL_free(pub);
+        OPENSSL_free(pub2);
+        EVP_PKEY_free(k2);
+        EVP_PKEY_free(k);
+    }
+
+    return err;
+}
+
+/*
+ * Concurrency: threads share one key, each operation with its own
+ * EVP_PKEY_CTX. The wolfCrypt key holds hash state that every operation
+ * updates, so the provider must hold the key mutex. Run this under
+ * ThreadSanitizer - a plain pass proves little on its own.
+ */
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+
+#include <pthread.h>
+
+#define WP_MLKEM_CONC_THREADS   4
+#define WP_MLKEM_CONC_ITERS     30
+/* Fits the largest ciphertext, secret and public key of the tested groups. */
+#define WP_MLKEM_CONC_BUF_SZ    2048
+
+/* Per-thread state; pkey is deliberately shared by every worker. */
+typedef struct {
+    EVP_PKEY* pkey;
+    int       err;
+} wp_mlkem_conc_arg;
+
+/* Encapsulate and decapsulate with the shared key, then duplicate it, compare
+ * the copy and read the public key. Dup, match and get_params each encode the
+ * key through their own dispatch entry, and encoding updates the key too. */
+static void* wp_mlkem_conc_worker(void* arg)
+{
+    wp_mlkem_conc_arg* a = (wp_mlkem_conc_arg*)arg;
+    unsigned char ct[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char ss[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char ss2[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char pub[WP_MLKEM_CONC_BUF_SZ];
+    int err = 0;
+    int i;
+
+    for (i = 0; (err == 0) && (i < WP_MLKEM_CONC_ITERS); i++) {
+        EVP_PKEY_CTX* ctx;
+        size_t ctLen = sizeof(ct);
+        size_t ssLen = sizeof(ss);
+        size_t ss2Len = sizeof(ss2);
+        size_t pubLen = 0;
+        EVP_PKEY* dup = NULL;
+
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, a->pkey, NULL);
+        err = (ctx == NULL);
+        if (err == 0) {
+            err = (EVP_PKEY_encapsulate_init(ctx, NULL) != 1) ||
+                  (EVP_PKEY_encapsulate(ctx, ct, &ctLen, ss, &ssLen) != 1);
+        }
+        if (err == 0) {
+            err = (EVP_PKEY_decapsulate_init(ctx, NULL) != 1) ||
+                  (EVP_PKEY_decapsulate(ctx, ss2, &ss2Len, ct, ctLen) != 1);
+        }
+        if (err == 0) {
+            err = (ss2Len != ssLen) || (memcmp(ss, ss2, ssLen) != 0);
+        }
+        if (err == 0) {
+            dup = EVP_PKEY_dup(a->pkey);
+            err = (dup == NULL) || (EVP_PKEY_eq(a->pkey, dup) != 1);
+        }
+        if (err == 0) {
+            err = EVP_PKEY_get_octet_string_param(a->pkey,
+                OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub), &pubLen) != 1;
+        }
+        EVP_PKEY_free(dup);
+        EVP_PKEY_CTX_free(ctx);
+    }
+
+    a->err = err;
+    return NULL;
+}
+
+int test_mlkem_concurrent_ops(void* data)
+{
+    /* Pure ML-KEM, and both hybrid families: the classical half (ECC or
+     * X25519) also uses the shared key. */
+    static const char* const names[] = {
+        "ML-KEM-768", "SecP256r1MLKEM768", "X25519MLKEM768"
+    };
+    int err = 0;
+    size_t n;
+
+    (void)data;
+
+    for (n = 0; (err == 0) && (n < sizeof(names) / sizeof(names[0])); n++) {
+        EVP_PKEY* pkey = NULL;
+        wp_mlkem_conc_arg args[WP_MLKEM_CONC_THREADS];
+        pthread_t threads[WP_MLKEM_CONC_THREADS];
+        int created = 0;
+        int i;
+
+        PRINT_MSG("One %s key shared by %d threads", names[n],
+            WP_MLKEM_CONC_THREADS);
+        err = wp_test_mlkem_keygen(names[n], &pkey);
+        for (i = 0; (err == 0) && (i < WP_MLKEM_CONC_THREADS); i++) {
+            args[i].pkey = pkey;
+            args[i].err = 0;
+            if (pthread_create(&threads[i], NULL, wp_mlkem_conc_worker,
+                    &args[i]) != 0) {
+                err = 1;
+            }
+            else {
+                created++;
+            }
+        }
+        for (i = 0; i < created; i++) {
+            pthread_join(threads[i], NULL);
+            if (args[i].err != 0) {
+                PRINT_ERR_MSG("%s: concurrent thread %d failed", names[n], i);
+                err = 1;
+            }
+        }
+        EVP_PKEY_free(pkey);
+    }
+
+    return err;
+}
+
+#else
+
+int test_mlkem_concurrent_ops(void* data)
+{
+    (void)data;
+
+    PRINT_MSG("No pthreads in this build - ML-KEM concurrency test not run");
+
+    return 0;
+}
+
+#endif /* HAVE_PTHREAD && !WP_SINGLE_THREADED */
+
 #endif /* WP_HAVE_MLKEM */
