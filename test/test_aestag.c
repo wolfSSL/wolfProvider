@@ -735,6 +735,8 @@ static int test_aes_tag_fixed(void *data, const char *cipher,
         err = test_aes_tag_dec_multi(wcipher, key, iv, ivLen, aad, msg, sizeof(msg),
                                enc, tag, dec);
     }
+#ifdef WOLFSSL_AESGCM_STREAM
+    /* Module-generated IV encryption needs streaming for multipart input. */
     if (err == 0) {
         PRINT_MSG("Encrypt with wolfprovider (multiple updates)");
         err = test_aes_tag_fixed_enc_multi(wcipher, key, iv, ivFixedLen, ivLen, aad,
@@ -745,6 +747,7 @@ static int test_aes_tag_fixed(void *data, const char *cipher,
         err = test_aes_tag_dec_multi(ocipher, key, iv, ivLen, aad, msg,
                                sizeof(msg), enc, tag, dec);
     }
+#endif
     if (err == 0) {
         PRINT_MSG("Encrypt with wolfprovider");
         err = test_aes_tag_enc_ossh(wcipher, key, iv,
@@ -1355,6 +1358,7 @@ int test_aes_gcm_iv_gen_multi(void *data)
     unsigned char key[16];
     unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN];
     unsigned char iv[8][12];
+    unsigned char abandonedIv[sizeof(iv[0])];
     unsigned char enc[sizeof(msg)];
     unsigned char tag[AES_BLOCK_SIZE];
     unsigned char dec[sizeof(msg)];
@@ -1382,13 +1386,20 @@ int test_aes_gcm_iv_gen_multi(void *data)
         err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
                                   (int)sizeof(fixed), fixed) != 1;
     }
+    if (err == 0) {
+        PRINT_MSG("Request two IVs before encrypting");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  sizeof(abandonedIv), abandonedIv) != 1 ||
+            memcmp(abandonedIv, fixed, sizeof(fixed)) != 0;
+    }
 
     for (i = 0; (err == 0) && (i < numIv); i++) {
         err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
                                   (int)sizeof(iv[i]), iv[i]) != 1;
         if (err == 0) {
             PRINT_BUFFER("IV", iv[i], sizeof(iv[i]));
-            err = memcmp(iv[i], fixed, sizeof(fixed)) != 0;
+            err = memcmp(iv[i], fixed, sizeof(fixed)) != 0 ||
+                memcmp(iv[i], abandonedIv, sizeof(abandonedIv)) == 0;
         }
         for (j = 0; (err == 0) && (j < i); j++) {
             err = memcmp(iv[i], iv[j], sizeof(iv[i])) == 0;
@@ -1422,6 +1433,80 @@ int test_aes_gcm_iv_gen_multi(void *data)
 
     return err;
 }
+
+#ifndef WOLFSSL_AESGCM_STREAM
+int test_aes_gcm_iv_gen_single_update(void *data)
+{
+    int err;
+    int outLen;
+    unsigned char key[16] = { 0 };
+    unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN] = { 1, 2, 3, 4 };
+    unsigned char aad[] = "AAD";
+    unsigned char freshAad[] = "Fresh AAD";
+    unsigned char msg[] = "Test pattern";
+    unsigned char iv[2][12];
+    unsigned char enc[sizeof(msg)];
+    unsigned char rejected[sizeof(msg)];
+    unsigned char sentinel[sizeof(msg)];
+    unsigned char tag[AES_BLOCK_SIZE];
+    unsigned char dec[sizeof(msg)];
+    EVP_CIPHER *wp = EVP_CIPHER_fetch(wpLibCtx, "AES-128-GCM", NULL);
+    EVP_CIPHER *ossl = EVP_CIPHER_fetch(osslLibCtx, "AES-128-GCM", NULL);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+
+    (void)data;
+
+    err = (wp == NULL) || (ossl == NULL) || (ctx == NULL) ||
+        (EVP_EncryptInit(ctx, wp, key, NULL) != 1) ||
+        (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED, sizeof(fixed),
+            fixed) != 1) ||
+        (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN, sizeof(iv[0]),
+            iv[0]) != 1) ||
+        (EVP_EncryptUpdate(ctx, NULL, &outLen, aad, sizeof(aad) - 1) != 1) ||
+        (EVP_EncryptUpdate(ctx, enc, &outLen, msg, sizeof(msg)) != 1) ||
+        (outLen != (int)sizeof(msg));
+    if (err == 0) {
+        PRINT_MSG("Module-generated IV tag is unavailable before final");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+            tag) > 0;
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("A second module-generated IV payload update fails");
+        memset(sentinel, 0xa5, sizeof(sentinel));
+        memcpy(rejected, sentinel, sizeof(rejected));
+        outLen = -1;
+        err = (EVP_EncryptUpdate(ctx, rejected, &outLen, msg, sizeof(msg))
+            != 0) || (outLen != 0) ||
+            (memcmp(rejected, sentinel, sizeof(rejected)) != 0);
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("Final and tag retrieval fail after a rejected update");
+        err = (EVP_EncryptFinal_ex(ctx, enc, &outLen) > 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) > 0);
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("A fresh module IV starts a new operation after rejection");
+        err = (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN, sizeof(iv[1]),
+                iv[1]) != 1) || (memcmp(iv[0], iv[1], sizeof(iv[0])) == 0) ||
+            (EVP_EncryptUpdate(ctx, NULL, &outLen, freshAad,
+                sizeof(freshAad) - 1) != 1) ||
+            (EVP_EncryptFinal_ex(ctx, enc, &outLen) != 1) || (outLen != 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) != 1) ||
+            test_aes_tag_dec(ossl, key, iv[1], sizeof(iv[1]), freshAad, msg,
+                0, enc, tag, dec, 0, 0);
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(wp);
+    EVP_CIPHER_free(ossl);
+    return err;
+}
+#endif /* !WOLFSSL_AESGCM_STREAM */
 
 /******************************************************************************/
 
