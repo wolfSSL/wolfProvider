@@ -294,6 +294,8 @@ int test_aes256_gcm(void *data);
 int test_aes128_gcm_fixed(void *data);
 int test_aes128_gcm_tls(void *data);
 int test_aes_gcm_tls_multi_record(void *data);
+int test_aes_gcm_iv_gen_multi(void *data);
+int test_aes_gcm_iv_gen_reuse(void *data);
 int test_aes128_gcm_set_iv_inv(void *data);
 int test_aes128_gcm_key_then_iv(void *data);
 int test_aes_gcm_bad_tag(void *data);
@@ -309,6 +311,7 @@ int test_aes_gcm_key_no_iv(void *data);
 int test_aes_gcm_stream_key_no_iv(void *data);
 int test_aes_gcm_final_no_update_no_iv(void *data);
 #ifndef WOLFSSL_AESGCM_STREAM
+int test_aes_gcm_iv_gen_single_update(void *data);
 int test_aes_gcm_single_update(void *data);
 #endif
 #endif /* WP_HAVE_AESGCM */
