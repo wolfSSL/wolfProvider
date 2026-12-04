@@ -30,6 +30,12 @@ jobs:
         openssl_ref: ${{ fromJson(needs.discover_versions.outputs.openssl_ref_array) }}
         fips_ref: [ 'FIPS', 'non-FIPS' ]
         replace_default: [ true ]
+        include:
+          # wolfSSL FIPS Ready (wolfCrypt FIPS v7) on OpenSSL 3.5.5
+          - wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            replace_default: true
 
   test_net_snmp:
     runs-on: ubuntu-22.04
@@ -49,6 +55,31 @@ jobs:
         fips_ref: [ 'FIPS', 'non-FIPS' ]
         force_fail: ['WOLFPROV_FORCE_FAIL=1', '']
         replace_default: [ true ]
+        include:
+          - net_snmp_ref: 'v5.9.3'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: 'WOLFPROV_FORCE_FAIL=1'
+            replace_default: true
+          - net_snmp_ref: 'v5.9.3'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: ''
+            replace_default: true
+          - net_snmp_ref: 'v5.8'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: 'WOLFPROV_FORCE_FAIL=1'
+            replace_default: true
+          - net_snmp_ref: 'v5.8'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: ''
+            replace_default: true
     env:
       WOLFSSL_PACKAGES_PATH: /tmp/wolfssl-packages
       OPENSSL_PACKAGES_PATH: /tmp/openssl-packages
@@ -87,7 +118,7 @@ jobs:
         run: |
           $GITHUB_WORKSPACE/scripts/verify-install.sh \
             ${{ matrix.replace_default && '--replace-default' || '' }} \
-            ${{ matrix.fips_ref == 'FIPS' && '--fips' || '' }}
+            ${{ startsWith(matrix.fips_ref, 'FIPS') && '--fips' || '' }}
 
       - name: Checkout net-snmp
         uses: actions/checkout@v4
@@ -105,14 +136,14 @@ jobs:
           fetch-depth: 1
       - run: |
           cd net-snmp
-          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp net-snmp ${{ matrix.net_snmp_ref }} ${{ matrix.wolfssl_ref }} ${{ matrix.fips_ref == 'FIPS' && '--fips' || '' }})
+          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp net-snmp ${{ matrix.net_snmp_ref }} ${{ matrix.wolfssl_ref }} ${{ startsWith(matrix.fips_ref, 'FIPS') && '--fips' || '' }})
           patch -p1 < "$PATCH"
 
       - name: Build net-snmp with wolfProvider
         working-directory: net-snmp
         run: |
           autoreconf -ivf
-          if [ "${{ matrix.fips_ref }}" = "FIPS" ]; then
+          if [ "${{ startsWith(matrix.fips_ref, 'FIPS') }}" = "true" ]; then
             ./configure --enable-wolfprov-fips \
               --disable-shared  \
               --with-default-snmp-version="3" \
@@ -140,8 +171,10 @@ jobs:
           TESTOPTS="-e agentxperl"
           case "${{ matrix.net_snmp_ref }}/${{ matrix.fips_ref }}" in
             v5.8/FIPS)       TESTOPTS=""; export NET_SNMP_EXPECTED_FAILS=17 ;;
+            v5.8/FIPS-v7)    TESTOPTS=""; export NET_SNMP_EXPECTED_FAILS=24 ;;
             v5.8/non-FIPS)   TESTOPTS=""; export NET_SNMP_EXPECTED_FAILS=28 ;;
             v5.9.3/FIPS)     export NET_SNMP_EXPECTED_FAILS=19 ;;
+            v5.9.3/FIPS-v7)  export NET_SNMP_EXPECTED_FAILS=26 ;;
             v5.9.3/non-FIPS) export NET_SNMP_EXPECTED_FAILS=30 ;;
           esac
           make -j test TESTOPTS="$TESTOPTS" 2>&1 | tee net-snmp-test.log

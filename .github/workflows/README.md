@@ -11,6 +11,11 @@ truth for CI. The Jenkins jobs that build the `libwolfssl`,
 — they publish the artifacts to `ghcr.io/wolfssl/wolfprovider/debs:{fips,nonfips}`,
 which `_discover-versions.yml` then resolves on the fly.
 
+`curl.yml`, `net-snmp.yml` and `hostap.yml` also test one fixed package set,
+`fips_ref: FIPS-v7`: wolfSSL FIPS Ready (wolfCrypt FIPS v7) on OpenSSL 3.5.5,
+from `debs:fips-v7` and `debs:openssl-3.5.5-replace-default`. Each adds it
+with a matrix `include`.
+
 ## At a glance
 
 | Tier | Trigger | Wall time | Purpose |
