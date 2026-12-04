@@ -60,40 +60,24 @@ openssl_clone() {
     cd $openssl_dir
 }
 
-# Fetch one exact Debian openssl source package from snapshot.debian.org and
-# rework its packaging to build and install on Debian 12. The .dsc sha256 is
-# pinned and every tarball is checked against the digests the .dsc lists.
-openssl_clone_pinned() {
+# Fetch one exact Debian 13 openssl source version from a snapshot.debian.org
+# archive snapshot that carries it, then rework its packaging for Debian 12.
+# apt checks the snapshot's Release signature and the source hashes.
+openssl_clone_snapshot() {
     local version=$1
-    local stamp= dsc_sha256= f
-    case "$version" in
-        3.5.5-1~deb13u1)
-            stamp=20260228T024510Z
-            dsc_sha256=9fef06359b7e7f0abfb0ac6869f7bb344ae7f8efb25d5969f004f278a877b146
-            ;;
-        *)
-            echo "No pinned Debian source for openssl $version" >&2
-            exit 1
-            ;;
-    esac
-    local base="https://snapshot.debian.org/archive/debian/${stamp}/pool/main/o/openssl"
-    local dsc="openssl_${version}.dsc"
+    local snapshot=$2
 
-    printf "\tDownloading OpenSSL ${version} source from snapshot.debian.org\n"
+    if ! [[ "$version" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]] || ! [[ "$snapshot" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+        echo "Invalid --debian-source '$version' or --debian-snapshot '$snapshot'" >&2
+        exit 1
+    fi
+
+    printf "\tDownloading OpenSSL ${version} source from Debian snapshot ${snapshot}\n"
+    echo "deb-src [check-valid-until=no] http://snapshot.debian.org/archive/debian/${snapshot} trixie main" \
+        > /etc/apt/sources.list.d/openssl-snapshot.list
     apt-get update
-    apt-get install -y --no-install-recommends ca-certificates curl dpkg-dev \
-        debhelper libzstd-dev zlib1g-dev
-    curl -fsSL --retry 3 -o "$dsc" "${base}/${dsc}"
-    echo "${dsc_sha256}  ${dsc}" | sha256sum -c - || exit 1
-    awk '/^Checksums-Sha256:/{on=1;next} /^[^ ]/{on=0} on{print $1 "  " $3}' "$dsc" > "${dsc}.sha256"
-    [ -s "${dsc}.sha256" ] || { echo "No Checksums-Sha256 entries in $dsc" >&2; exit 1; }
-    for f in $(awk '{print $2}' "${dsc}.sha256"); do
-        curl -fsSL --retry 3 -o "$f" "${base}/${f}"
-    done
-    sha256sum -c "${dsc}.sha256" || exit 1
-    # The archive signing key is not in Debian 12's keyring; the pinned .dsc
-    # digest and the tarball digests above stand in for the signature check.
-    dpkg-source --no-check -x "$dsc"
+    apt-get install -y --no-install-recommends dpkg-dev debhelper libzstd-dev zlib1g-dev
+    apt-get source "openssl=${version}"
 
     openssl_dir=$(ls -td openssl-*/ | head -n 1)
     printf "OpenSSL source directory: $openssl_dir\n"
@@ -216,6 +200,7 @@ main() {
     local replace_default=0
     local no_install=0
     local debian_source=
+    local debian_snapshot=
     local work_dir=
     local output_dir=
 
@@ -234,12 +219,18 @@ main() {
                 debian_source=$2
                 shift 2
                 ;;
+            --debian-snapshot)
+                debian_snapshot=$2
+                shift 2
+                ;;
             -h|--help)
                 echo "Usage: $0 [options]"
                 echo "  --replace-default      Apply patch to replace default provider"
                 echo "  --no-install           Build only, do not install packages"
-                echo "  --debian-source VER    Build this exact Debian openssl source version"
+                echo "  --debian-source VER    Build this exact Debian 13 openssl source version"
                 echo "                         (e.g. 3.5.5-1~deb13u1) instead of the release's own"
+                echo "  --debian-snapshot TS   snapshot.debian.org timestamp whose Debian 13 carries VER"
+                echo "                         (e.g. 20260320T000000Z); required with --debian-source"
                 echo "  -h, --help             Show this help message"
                 echo "Arguments:"
                 echo "  output-directory       Directory to to store built packages (default: mktemp -d)"
@@ -278,7 +269,7 @@ main() {
     pushd $work_dir 2>&1 > /dev/null
 
     if [ -n "$debian_source" ]; then
-        openssl_clone_pinned "$debian_source"
+        openssl_clone_snapshot "$debian_source" "$debian_snapshot"
     else
         openssl_clone
     fi
