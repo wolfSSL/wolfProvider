@@ -60,6 +60,76 @@ openssl_clone() {
     cd $openssl_dir
 }
 
+# Fetch one exact Debian openssl source package from snapshot.debian.org and
+# rework its packaging to build and install on Debian 12. The .dsc sha256 is
+# pinned and every tarball is checked against the digests the .dsc lists.
+openssl_clone_pinned() {
+    local version=$1
+    local stamp= dsc_sha256= f
+    case "$version" in
+        3.5.5-1~deb13u1)
+            stamp=20260228T024510Z
+            dsc_sha256=9fef06359b7e7f0abfb0ac6869f7bb344ae7f8efb25d5969f004f278a877b146
+            ;;
+        *)
+            echo "No pinned Debian source for openssl $version" >&2
+            exit 1
+            ;;
+    esac
+    local base="https://snapshot.debian.org/archive/debian/${stamp}/pool/main/o/openssl"
+    local dsc="openssl_${version}.dsc"
+
+    printf "\tDownloading OpenSSL ${version} source from snapshot.debian.org\n"
+    apt-get update
+    apt-get install -y --no-install-recommends ca-certificates curl dpkg-dev \
+        debhelper libzstd-dev zlib1g-dev
+    curl -fsSL --retry 3 -o "$dsc" "${base}/${dsc}"
+    echo "${dsc_sha256}  ${dsc}" | sha256sum -c - || exit 1
+    awk '/^Checksums-Sha256:/{on=1;next} /^[^ ]/{on=0} on{print $1 "  " $3}' "$dsc" > "${dsc}.sha256"
+    [ -s "${dsc}.sha256" ] || { echo "No Checksums-Sha256 entries in $dsc" >&2; exit 1; }
+    for f in $(awk '{print $2}' "${dsc}.sha256"); do
+        curl -fsSL --retry 3 -o "$f" "${base}/${f}"
+    done
+    sha256sum -c "${dsc}.sha256" || exit 1
+    # The archive signing key is not in Debian 12's keyring; the pinned .dsc
+    # digest and the tarball digests above stand in for the signature check.
+    dpkg-source --no-check -x "$dsc"
+
+    openssl_dir=$(ls -td openssl-*/ | head -n 1)
+    printf "OpenSSL source directory: $openssl_dir\n"
+    cd $openssl_dir
+    openssl_backport_to_bookworm
+}
+
+# Debian 13 packaging -> Debian 12: libssl3 again with the legacy provider in
+# it, no FIPS provider (replace-default refuses one), and no Breaks, which
+# name Debian 12's own openssh and would block the install.
+openssl_backport_to_bookworm() {
+    local f
+    for f in debian/libssl3t64.*; do
+        mv "$f" "debian/libssl3.${f#debian/libssl3t64.}"
+    done
+    sed -i 's/libssl3t64/libssl3/g' debian/control debian/rules \
+        debian/libssl3.symbols debian/libssl3.lintian-overrides
+    awk 'BEGIN{RS=""; ORS="\n\n"}
+         !/^Package: openssl-provider-(legacy|fips)\n/' debian/control > debian/control.new
+    mv debian/control.new debian/control
+    sed -i -e 's/dpkg-dev (>= [^)]*)/dpkg-dev/' \
+        -e '/^Provides: \${t64:Provides}$/d' \
+        -e '/^Replaces: libssl3$/d' \
+        -e '/^Breaks: /d' \
+        -e 's/, openssl-provider-legacy$//' debian/control
+    cat debian/openssl-provider-legacy.install >> debian/libssl3.install
+    rm -f debian/openssl-provider-legacy.install debian/openssl-provider-fips.install
+    sed -i 's/ enable-fips$//' debian/rules
+    sed -i '/fipsmodule.cnf/d' debian/not-installed
+
+    if grep -q 't64\|openssl-provider-\|enable-fips' debian/control debian/rules; then
+        echo "Debian 12 backport of the openssl packaging is incomplete" >&2
+        exit 1
+    fi
+}
+
 openssl_patch_version() {
     local replace_default=${1:-0}
     printf "\tPatching OpenSSL version"
@@ -145,6 +215,7 @@ openssl_install() {
 main() {
     local replace_default=0
     local no_install=0
+    local debian_source=
     local work_dir=
     local output_dir=
 
@@ -159,10 +230,16 @@ main() {
                 no_install=1
                 shift
                 ;;
+            --debian-source)
+                debian_source=$2
+                shift 2
+                ;;
             -h|--help)
                 echo "Usage: $0 [options]"
                 echo "  --replace-default      Apply patch to replace default provider"
                 echo "  --no-install           Build only, do not install packages"
+                echo "  --debian-source VER    Build this exact Debian openssl source version"
+                echo "                         (e.g. 3.5.5-1~deb13u1) instead of the release's own"
                 echo "  -h, --help             Show this help message"
                 echo "Arguments:"
                 echo "  output-directory       Directory to to store built packages (default: mktemp -d)"
@@ -185,7 +262,7 @@ main() {
         esac
     done
 
-    if [ $replace_default -eq 0 ] && [ $no_install -eq 0 ]; then
+    if [ $replace_default -eq 0 ] && [ $no_install -eq 0 ] && [ -z "$debian_source" ]; then
         printf "Using standard OpenSSL build\n"
         apt install -y --reinstall --allow-downgrades --allow-change-held-packages \
             openssl libssl3 libssl-dev
@@ -200,7 +277,11 @@ main() {
     printf "Working directory: $work_dir\n"
     pushd $work_dir 2>&1 > /dev/null
 
-    openssl_clone
+    if [ -n "$debian_source" ]; then
+        openssl_clone_pinned "$debian_source"
+    else
+        openssl_clone
+    fi
     openssl_patch $replace_default
     openssl_build
 
