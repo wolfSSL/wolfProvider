@@ -30,6 +30,12 @@ jobs:
         openssl_ref: ${{ fromJson(needs.discover_versions.outputs.openssl_ref_array) }}
         fips_ref: [ 'FIPS', 'non-FIPS' ]
         replace_default: [ true ]
+        include:
+          # wolfSSL FIPS Ready (wolfCrypt FIPS v7) on OpenSSL 3.5.5
+          - wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            replace_default: true
 
   test_hostap:
     runs-on: ubuntu-22.04
@@ -51,6 +57,19 @@ jobs:
         fips_ref: [ 'FIPS', 'non-FIPS' ]
         force_fail: ['WOLFPROV_FORCE_FAIL=1', '']
         replace_default: [ true ]
+        include:
+          - hostap_ref: 'hostap_2_11'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: 'WOLFPROV_FORCE_FAIL=1'
+            replace_default: true
+          - hostap_ref: 'hostap_2_11'
+            wolfssl_ref: fips-ready
+            openssl_ref: openssl-3.5.5
+            fips_ref: FIPS-v7
+            force_fail: ''
+            replace_default: true
     env:
       WOLFSSL_PACKAGES_PATH: /tmp/wolfssl-packages
       OPENSSL_PACKAGES_PATH: /tmp/openssl-packages
@@ -101,7 +120,7 @@ jobs:
         run: |
           $GITHUB_WORKSPACE/scripts/verify-install.sh \
             ${{ matrix.replace_default && '--replace-default' || '' }} \
-            ${{ matrix.fips_ref == 'FIPS' && '--fips' || '' }}
+            ${{ startsWith(matrix.fips_ref, 'FIPS') && '--fips' || '' }}
 
       - name: Install hostap-specific Python crypto module
         run: |
@@ -125,7 +144,7 @@ jobs:
       - name: Apply hostap patches for wolfProvider
         run: |
           cd hostap
-          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp hostap ${{ matrix.hostap_ref }} ${{ matrix.wolfssl_ref }} ${{ matrix.fips_ref == 'FIPS' && '--fips' || '' }})
+          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp hostap ${{ matrix.hostap_ref }} ${{ matrix.wolfssl_ref }} ${{ startsWith(matrix.fips_ref, 'FIPS') && '--fips' || '' }})
           patch -p1 < "$PATCH"
 
       - name: Checkout linux
