@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        net_snmp_ref: [ 'v5.9.3' ]
+        net_snmp_ref: [ 'v5.9.3', 'v5.8' ]
         wolfssl_ref: ${{ inputs.wolfssl_refs_json != '' && fromJson(inputs.wolfssl_refs_json) || fromJson(needs.discover_versions.outputs.wolfssl_ref_array) }}
         openssl_ref: ${{ fromJson(needs.discover_versions.outputs.openssl_ref_array) }}
         fips_ref: [ 'FIPS', 'non-FIPS' ]
@@ -136,7 +136,19 @@ jobs:
           export ${{ matrix.force_fail }}
 
           autoconf --version | grep -P '2\.\d\d' -o > dist/autoconf-version
-          make -j test TESTOPTS="-e agentxperl" 2>&1 | tee net-snmp-test.log
+          # RUNFULLTESTS in v5.8 has no -e option and exits 0 on the usage text
+          TESTOPTS="-e agentxperl"
+          case "${{ matrix.net_snmp_ref }}/${{ matrix.fips_ref }}" in
+            v5.8/FIPS)       TESTOPTS=""; export NET_SNMP_EXPECTED_FAILS=17 ;;
+            v5.8/non-FIPS)   TESTOPTS=""; export NET_SNMP_EXPECTED_FAILS=28 ;;
+            v5.9.3/FIPS)     export NET_SNMP_EXPECTED_FAILS=19 ;;
+            v5.9.3/non-FIPS) export NET_SNMP_EXPECTED_FAILS=30 ;;
+          esac
+          make -j test TESTOPTS="$TESTOPTS" 2>&1 | tee net-snmp-test.log
           # Capture the test result using PIPESTATUS (Bash only)
           TEST_RESULT=${PIPESTATUS[0]}
+          if ! grep -q "^Result:" net-snmp-test.log; then
+            echo "net-snmp test suite did not run"
+            exit 1
+          fi
           $GITHUB_WORKSPACE/.github/scripts/check-workflow-result.sh $TEST_RESULT ${{ matrix.force_fail }} net-snmp
