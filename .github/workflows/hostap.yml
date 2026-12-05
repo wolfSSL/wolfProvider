@@ -234,11 +234,15 @@ jobs:
           echo "KERNELDIR=$GITHUB_WORKSPACE/linux" >> vm/vm-config
 
           # Run smoke tests
-          SMOKE_TESTS="ap_open ap_wpa2_psk_disable_enable sae_password_id_only discovery ap_wpa2_psk ap_wpa2_ptk_rekey"
+          SMOKE_TESTS="ap_open ap_wpa2_psk_disable_enable sae_password_id_only discovery ap_wpa2_psk ap_wpa2_ptk_rekey ap_cipher_ccmp ap_cipher_gcmp ap_cipher_ccmp_256 ap_cipher_gcmp_256 ap_cipher_bip"
           timeout 4m ./vm/parallel-vm.py --nocurses $(nproc) $SMOKE_TESTS || SMOKE_RES=$?
 
           # FIPS-clean EAP methods only (MSCHAPv2/LEAP/EAP-MD5 need MD4/MD5/DES)
           TLS_EAP_TESTS="ap_wpa2_eap_tls ap_wpa2_eap_psk ap_wpa2_eap_ttls_eap_gtc ap_wpa2_eap_peap_eap_tls ap_wpa2_eap_peap_eap_gtc ap_wpa2_eap_fast_gtc_auth_prov ap_wpa2_eap_fast_missing_pac_config"
+          # The osp FIPS patch moves these from MSCHAPv2 to GTC. Unconverted they need MD4, which wolfProvider lacks.
+          case "${{ matrix.fips_ref }}" in FIPS*)
+            TLS_EAP_TESTS="$TLS_EAP_TESTS ap_wpa2_eap_fast_pac_file ap_wpa2_eap_fast_binary_pac ap_wpa2_eap_fast_binary_pac_errors ap_wpa2_eap_fast_text_pac_errors ap_wpa2_eap_fast_pac_truncate ap_wpa2_eap_fast_pac_refresh ap_wpa2_eap_fast_pac_lifetime ap_wpa2_eap_fast_server_oom ap_wpa2_eap_fast_prov" ;;
+          esac
           timeout 8m ./vm/parallel-vm.py --nocurses $(nproc) $TLS_EAP_TESTS || TLS_RES=$?
 
           # Evaluate results

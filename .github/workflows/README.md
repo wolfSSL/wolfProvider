@@ -197,7 +197,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 
 | Workflow | Project | wolfProvider surface exercised |
 |----------|---------|-------------------------------|
-| `hostap.yml` | hostapd + wpa_supplicant | WPA2-PSK + EAP-TLS/TTLS/PEAP via UML kernel + hwsim VM. The heaviest job (~45 min). |
+| `hostap.yml` | hostapd + wpa_supplicant | WPA2-PSK, the CCMP/GCMP/BIP ciphers and EAP-TLS/TTLS/PEAP via UML kernel + hwsim VM. FIPS cells also run nine EAP-FAST PAC tests that the osp FIPS patch moves to GTC. The heaviest job (~45 min). |
 
 #### Internal validations + sweeps
 
