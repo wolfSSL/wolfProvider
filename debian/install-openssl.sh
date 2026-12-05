@@ -66,6 +66,8 @@ openssl_clone() {
 openssl_clone_snapshot() {
     local version=$1
     local snapshot=$2
+    local apt_dir
+    local apt_opts
 
     if ! [[ "$version" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]] || ! [[ "$snapshot" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
         echo "Invalid --debian-source '$version' or --debian-snapshot '$snapshot'" >&2
@@ -73,11 +75,20 @@ openssl_clone_snapshot() {
     fi
 
     printf "\tDownloading OpenSSL ${version} source from Debian snapshot ${snapshot}\n"
-    echo "deb-src [check-valid-until=no] http://snapshot.debian.org/archive/debian/${snapshot} trixie main" \
-        > /etc/apt/sources.list.d/openssl-snapshot.list
     apt-get update
     apt-get install -y --no-install-recommends dpkg-dev debhelper libzstd-dev zlib1g-dev
-    apt-get source "openssl=${version}"
+
+    # Private source list and list cache, so the system's apt never sees Debian 13.
+    apt_dir=$(mktemp -d)
+    chmod 755 "$apt_dir"
+    mkdir -p "$apt_dir/lists/partial"
+    echo "deb-src [check-valid-until=no] http://snapshot.debian.org/archive/debian/${snapshot} trixie main" \
+        > "$apt_dir/sources.list"
+    apt_opts=(-o "Dir::Etc::sourcelist=$apt_dir/sources.list" -o "Dir::Etc::sourceparts=-" \
+        -o "Dir::State::lists=$apt_dir/lists")
+    apt-get "${apt_opts[@]}" update
+    apt-get "${apt_opts[@]}" source "openssl=${version}"
+    rm -rf "$apt_dir"
 
     openssl_dir=$(ls -td openssl-*/ | head -n 1)
     printf "OpenSSL source directory: $openssl_dir\n"
@@ -252,6 +263,13 @@ main() {
                 ;;
         esac
     done
+
+    if [ -z "$debian_source" ] || [ -z "$debian_snapshot" ]; then
+        if [ -n "$debian_source$debian_snapshot" ]; then
+            echo "--debian-source and --debian-snapshot must be given together" >&2
+            exit 1
+        fi
+    fi
 
     if [ $replace_default -eq 0 ] && [ $no_install -eq 0 ] && [ -z "$debian_source" ]; then
         printf "Using standard OpenSSL build\n"
