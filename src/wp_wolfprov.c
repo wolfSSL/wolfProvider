@@ -409,12 +409,12 @@ static int wolfprov_get_params(void* provCtx, OSSL_PARAM params[])
 
 /* List of digest algorithm implementations available in wolfSSL provider. */
 static const OSSL_ALGORITHM wolfprov_digests[] = {
-#ifdef WP_HAVE_MD5
+#if defined(WP_HAVE_MD5) || defined(WP_FIPS_DENY_LEGACY)
     /* MD5 */
     { WP_NAMES_MD5, WOLFPROV_PROPERTIES, wp_md5_functions,
       "" },
 #endif
-#ifdef WP_HAVE_MD5_SHA1
+#if defined(WP_HAVE_MD5_SHA1) || defined(WP_FIPS_DENY_LEGACY)
     /* MD5-SHA1 */
     { WP_NAMES_MD5_SHA1, WOLFPROV_PROPERTIES, wp_md5_sha1_functions,
       "" },
@@ -465,8 +465,12 @@ static const OSSL_ALGORITHM wolfprov_digests[] = {
       "" },
 #endif
 
-#ifdef WP_HAVE_SHAKE_256
     /* SHAKE */
+#ifdef WP_HAVE_SHAKE_128
+    { WP_NAMES_SHAKE_128, WOLFPROV_PROPERTIES, wp_shake_128_functions,
+      "" },
+#endif
+#ifdef WP_HAVE_SHAKE_256
     { WP_NAMES_SHAKE_256, WOLFPROV_PROPERTIES, wp_shake_256_functions,
       "" },
 #endif
@@ -546,6 +550,14 @@ static const OSSL_ALGORITHM wolfprov_ciphers[] = {
       "" },
 #endif
 
+#ifdef WP_HAVE_AESXTS
+    /* AES-XTS */
+    { WP_NAMES_AES_256_XTS, WOLFPROV_PROPERTIES, wp_aes256xts_functions,
+      "" },
+    { WP_NAMES_AES_128_XTS, WOLFPROV_PROPERTIES, wp_aes128xts_functions,
+      "" },
+#endif
+
 #ifdef HAVE_AES_KEYWRAP
     /* AES Kwy Wrap - unpadded */
     { WP_NAMES_AES_256_WRAP, WOLFPROV_PROPERTIES, wp_aes256wrap_functions,
@@ -556,7 +568,7 @@ static const OSSL_ALGORITHM wolfprov_ciphers[] = {
       "" },
 #endif
 
-#ifdef WP_HAVE_DES3CBC
+#if defined(WP_HAVE_DES3CBC) || defined(WP_FIPS_DENY_LEGACY)
     { WP_NAMES_DES_EDE3_CBC, WOLFPROV_PROPERTIES, wp_des3cbc_functions,
      "" },
 #endif

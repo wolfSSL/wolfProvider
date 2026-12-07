@@ -60,6 +60,71 @@ openssl_clone() {
     cd $openssl_dir
 }
 
+# Fetch one exact Debian 13 openssl source version from a snapshot.debian.org
+# archive snapshot that carries it, then rework its packaging for Debian 12.
+# apt checks the snapshot's Release signature and the source hashes.
+openssl_clone_snapshot() {
+    local version=$1
+    local snapshot=$2
+    local apt_dir
+    local apt_opts
+
+    if ! [[ "$version" =~ ^[0-9][0-9A-Za-z.+~-]*$ ]] || ! [[ "$snapshot" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+        echo "Invalid --debian-source '$version' or --debian-snapshot '$snapshot'" >&2
+        exit 1
+    fi
+
+    printf "\tDownloading OpenSSL ${version} source from Debian snapshot ${snapshot}\n"
+    apt-get update
+    apt-get install -y --no-install-recommends dpkg-dev debhelper libzstd-dev zlib1g-dev
+
+    # Private source list and list cache, so the system's apt never sees Debian 13.
+    apt_dir=$(mktemp -d)
+    chmod 755 "$apt_dir"
+    mkdir -p "$apt_dir/lists/partial"
+    echo "deb-src [check-valid-until=no] http://snapshot.debian.org/archive/debian/${snapshot} trixie main" \
+        > "$apt_dir/sources.list"
+    apt_opts=(-o "Dir::Etc::sourcelist=$apt_dir/sources.list" -o "Dir::Etc::sourceparts=-" \
+        -o "Dir::State::lists=$apt_dir/lists")
+    apt-get "${apt_opts[@]}" update
+    apt-get "${apt_opts[@]}" source "openssl=${version}"
+    rm -rf "$apt_dir"
+
+    openssl_dir=$(ls -td openssl-*/ | head -n 1)
+    printf "OpenSSL source directory: $openssl_dir\n"
+    cd $openssl_dir
+    openssl_backport_to_bookworm
+}
+
+# Debian 13 packaging -> Debian 12: libssl3 again with the legacy provider in
+# it, no FIPS provider (replace-default refuses one), and no Breaks, which
+# name Debian 12's own openssh and would block the install.
+openssl_backport_to_bookworm() {
+    local f
+    for f in debian/libssl3t64.*; do
+        mv "$f" "debian/libssl3.${f#debian/libssl3t64.}"
+    done
+    sed -i 's/libssl3t64/libssl3/g' debian/control debian/rules \
+        debian/libssl3.symbols debian/libssl3.lintian-overrides
+    awk 'BEGIN{RS=""; ORS="\n\n"}
+         !/^Package: openssl-provider-(legacy|fips)\n/' debian/control > debian/control.new
+    mv debian/control.new debian/control
+    sed -i -e 's/dpkg-dev (>= [^)]*)/dpkg-dev/' \
+        -e '/^Provides: \${t64:Provides}$/d' \
+        -e '/^Replaces: libssl3$/d' \
+        -e '/^Breaks: /d' \
+        -e 's/, openssl-provider-legacy$//' debian/control
+    cat debian/openssl-provider-legacy.install >> debian/libssl3.install
+    rm -f debian/openssl-provider-legacy.install debian/openssl-provider-fips.install
+    sed -i 's/ enable-fips$//' debian/rules
+    sed -i '/fipsmodule.cnf/d' debian/not-installed
+
+    if grep -q 't64\|openssl-provider-\|enable-fips' debian/control debian/rules; then
+        echo "Debian 12 backport of the openssl packaging is incomplete" >&2
+        exit 1
+    fi
+}
+
 openssl_patch_version() {
     local replace_default=${1:-0}
     printf "\tPatching OpenSSL version"
@@ -145,6 +210,8 @@ openssl_install() {
 main() {
     local replace_default=0
     local no_install=0
+    local debian_source=
+    local debian_snapshot=
     local work_dir=
     local output_dir=
 
@@ -159,10 +226,22 @@ main() {
                 no_install=1
                 shift
                 ;;
+            --debian-source)
+                debian_source=$2
+                shift 2
+                ;;
+            --debian-snapshot)
+                debian_snapshot=$2
+                shift 2
+                ;;
             -h|--help)
                 echo "Usage: $0 [options]"
                 echo "  --replace-default      Apply patch to replace default provider"
                 echo "  --no-install           Build only, do not install packages"
+                echo "  --debian-source VER    Build this exact Debian 13 openssl source version"
+                echo "                         (e.g. 3.5.5-1~deb13u1) instead of the release's own"
+                echo "  --debian-snapshot TS   snapshot.debian.org timestamp whose Debian 13 carries VER"
+                echo "                         (e.g. 20260320T000000Z); required with --debian-source"
                 echo "  -h, --help             Show this help message"
                 echo "Arguments:"
                 echo "  output-directory       Directory to to store built packages (default: mktemp -d)"
@@ -185,7 +264,14 @@ main() {
         esac
     done
 
-    if [ $replace_default -eq 0 ] && [ $no_install -eq 0 ]; then
+    if [ -z "$debian_source" ] || [ -z "$debian_snapshot" ]; then
+        if [ -n "$debian_source$debian_snapshot" ]; then
+            echo "--debian-source and --debian-snapshot must be given together" >&2
+            exit 1
+        fi
+    fi
+
+    if [ $replace_default -eq 0 ] && [ $no_install -eq 0 ] && [ -z "$debian_source" ]; then
         printf "Using standard OpenSSL build\n"
         apt install -y --reinstall --allow-downgrades --allow-change-held-packages \
             openssl libssl3 libssl-dev
@@ -200,7 +286,11 @@ main() {
     printf "Working directory: $work_dir\n"
     pushd $work_dir 2>&1 > /dev/null
 
-    openssl_clone
+    if [ -n "$debian_source" ]; then
+        openssl_clone_snapshot "$debian_source" "$debian_snapshot"
+    else
+        openssl_clone
+    fi
     openssl_patch $replace_default
     openssl_build
 

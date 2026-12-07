@@ -1,6 +1,6 @@
 /* unit.c
  *
- * Copyright (C) 2006-2025 wolfSSL Inc.
+ * Copyright (C) 2006-2026 wolfSSL Inc.
  *
  * This file is part of wolfProvider.
  *
@@ -180,6 +180,12 @@ static int debug = 1;
 static unsigned long flags = 0;
 
 TEST_CASE test_case[] = {
+#ifdef WP_FIPS_DENY_LEGACY
+    /* Exercise the first fetch before another test constructs the methods. */
+    TEST_DECL(test_fips_legacy_algorithms, NULL),
+    TEST_DECL(test_fips_legacy_kdfs, NULL),
+    TEST_DECL(test_fips_legacy_key_decrypt, NULL),
+#endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
 #ifdef WP_HAVE_SHA1
@@ -214,6 +220,9 @@ TEST_CASE test_case[] = {
 #endif
 #ifdef WP_HAVE_SHA3_512
     TEST_DECL(test_sha3_512, NULL),
+#endif
+#ifdef WP_HAVE_SHAKE_128
+    TEST_DECL(test_shake_128, NULL),
 #endif
 #ifdef WP_HAVE_SHAKE_256
     TEST_DECL(test_shake_256, NULL),
@@ -315,6 +324,15 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_cts_split_init, NULL),
     TEST_DECL(test_aes128_cts_one_block_split_init, NULL),
 #endif
+#ifdef WP_HAVE_AESXTS
+    TEST_DECL(test_aes_xts, NULL),
+    TEST_DECL(test_aes_xts_limits, NULL),
+    TEST_DECL(test_aes_xts_ctx, NULL),
+    TEST_DECL(test_aes_xts_params, NULL),
+#endif
+#ifdef HAVE_AES_KEYWRAP
+    TEST_DECL(test_aes_wrap_size_query, NULL),
+#endif
     TEST_DECL(test_cipher_null_zero, NULL),
 #ifdef WP_HAVE_AESGCM
     TEST_DECL(test_aes128_gcm, NULL),
@@ -323,6 +341,8 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_gcm_fixed, NULL),
     TEST_DECL(test_aes128_gcm_tls, NULL),
     TEST_DECL(test_aes_gcm_tls_multi_record, NULL),
+    TEST_DECL(test_aes_gcm_iv_gen_multi, NULL),
+    TEST_DECL(test_aes_gcm_iv_gen_reuse, NULL),
     TEST_DECL(test_aes128_gcm_set_iv_inv, NULL),
     TEST_DECL(test_aes128_gcm_key_then_iv, NULL),
     TEST_DECL(test_aes_gcm_bad_tag, NULL),
@@ -338,8 +358,12 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes_gcm_stream_key_no_iv, NULL),
     TEST_DECL(test_aes_gcm_final_no_update_no_iv, NULL),
 #ifndef WOLFSSL_AESGCM_STREAM
+    TEST_DECL(test_aes_gcm_iv_gen_single_update, NULL),
     TEST_DECL(test_aes_gcm_single_update, NULL),
 #endif
+#endif
+#if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
+    TEST_DECL(test_aes_aead_ctx_copy, NULL),
 #endif
 #ifdef WP_HAVE_AESCCM
     TEST_DECL(test_aes128_ccm, NULL),
@@ -377,9 +401,6 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_dh_krb5_keygen, NULL),
     TEST_DECL(test_dh_pad, NULL),
     TEST_DECL(test_dh_derive_small_buffer, NULL),
-#if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
-    TEST_DECL(test_dh_x963_kdf, NULL),
-#endif
     TEST_DECL(test_dh_fromdata_oversize, NULL),
     TEST_DECL(test_dh_param_check_explicit, NULL),
     TEST_DECL(test_dh_import_group_no_nul, NULL),
@@ -398,8 +419,10 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_rsa_sign_sha1, NULL),
     TEST_DECL(test_rsa_sign_verify_pkcs1, NULL),
     TEST_DECL(test_rsa_sign_verify_recover_pkcs1, NULL),
+    TEST_DECL(test_rsa_verify_recover, NULL),
     TEST_DECL(test_rsa_sign_verify_pss, NULL),
     TEST_DECL(test_rsa_sign_verify_x931, NULL),
+    TEST_DECL(test_rsa_verify_short_sig, NULL),
     TEST_DECL(test_rsa_enc_dec_pkcs1, NULL),
     TEST_DECL(test_rsa_enc_dec_oaep, NULL),
     TEST_DECL(test_rsa_enc_dec_nopad, NULL),
@@ -475,6 +498,7 @@ TEST_CASE test_case[] = {
     #ifdef WP_HAVE_ECKEYGEN
         TEST_DECL(test_eckeygen_p256, NULL),
         TEST_DECL(test_ecc_p256_get_params_stale_ret, NULL),
+        TEST_DECL(test_ecc_get_order, NULL),
     #endif
     #ifdef WP_HAVE_ECDH
     #ifdef WP_HAVE_ECKEYGEN
@@ -487,6 +511,11 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdh_p256, NULL),
         #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
         TEST_DECL(test_ecdh_x963_kdf, NULL),
+        #endif
+        #if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
+            defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && \
+            !defined(OPENSSL_NO_CMS)
+        TEST_DECL(test_ecdh_cms_kari, NULL),
         #endif
     #endif
     #ifdef WP_HAVE_ECDSA
@@ -605,6 +634,8 @@ TEST_CASE test_case[] = {
 #endif
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_ED25519) || \
     defined(WP_HAVE_X448) || defined(WP_HAVE_ED448)
+    TEST_DECL(test_ecx_import_pub_with_priv_selection, NULL),
+    TEST_DECL(test_ecx_default_digest, NULL),
     TEST_DECL(test_ecx_encoder_import_object, NULL),
 #endif
 
@@ -644,11 +675,14 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mlkem_decap_wrong_key, NULL),
     TEST_DECL(test_mlkem_dup, NULL),
     TEST_DECL(test_mlkem_match, NULL),
+    TEST_DECL(test_mlkem_cross_provider_raw, NULL),
     TEST_DECL(test_mlkem_decap_size_query, NULL),
     TEST_DECL(test_mlkem_get_params, NULL),
     TEST_DECL(test_mlkem_import_mismatched_pubpriv, NULL),
     TEST_DECL(test_mlx_encap_decap, NULL),
     TEST_DECL(test_mlx_dup, NULL),
+    TEST_DECL(test_mlx_match, NULL),
+    TEST_DECL(test_mlkem_concurrent_ops, NULL),
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -674,6 +708,8 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mldsa_encode_decode, NULL),
     TEST_DECL(test_mldsa_x509_sign_verify, NULL),
     TEST_DECL(test_mldsa_encoder_import_object, NULL),
+    TEST_DECL(test_mldsa_cross_provider_raw, NULL),
+    TEST_DECL(test_mldsa_concurrent_ops, NULL),
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

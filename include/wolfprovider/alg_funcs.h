@@ -86,6 +86,7 @@ typedef void (*DFUNC)(void);
 #define WP_NAMES_SHA3_384      "SHA3-384:2.16.840.1.101.3.4.2.9"
 #define WP_NAMES_SHA3_512      "SHA3-512:2.16.840.1.101.3.4.2.10"
 
+#define WP_NAMES_SHAKE_128     "SHAKE-128:SHAKE128:2.16.840.1.101.3.4.2.11"
 #define WP_NAMES_SHAKE_256     "SHAKE-256:SHAKE256:2.16.840.1.101.3.4.2.12"
 
 /* Cipher names. */
@@ -124,6 +125,9 @@ typedef void (*DFUNC)(void);
 #define WP_NAMES_AES_256_CTS "AES-256-CBC-CTS"
 #define WP_NAMES_AES_192_CTS "AES-192-CBC-CTS"
 #define WP_NAMES_AES_128_CTS "AES-128-CBC-CTS"
+
+#define WP_NAMES_AES_256_XTS "AES-256-XTS:1.3.111.2.1619.0.1.2"
+#define WP_NAMES_AES_128_XTS "AES-128-XTS:1.3.111.2.1619.0.1.1"
 
 #define WP_NAMES_DES_EDE3_CBC "DES-EDE3-CBC:DES3:1.2.840.113549.3.7"
 
@@ -276,6 +280,7 @@ typedef struct wp_MlKemData wp_MlKemData;
 int wp_mlkem_up_ref(wp_MlKem* mlkem);
 void wp_mlkem_free(wp_MlKem* mlkem);
 void* wp_mlkem_get_key(wp_MlKem* mlkem);
+wolfSSL_Mutex* wp_mlkem_get_mutex(wp_MlKem* mlkem);
 const wp_MlKemData* wp_mlkem_get_data(const wp_MlKem* mlkem);
 word32 wp_mlkem_data_ct_size(const wp_MlKemData* data);
 /* ML-KEM shared secret size is a FIPS 203 constant (32 bytes) independent
@@ -319,6 +324,7 @@ typedef struct wp_MlxData {
 int wp_mlx_up_ref(wp_Mlx* mlx);
 void wp_mlx_free(wp_Mlx* mlx);
 void* wp_mlx_get_mlkem_key(wp_Mlx* mlx);
+wolfSSL_Mutex* wp_mlx_get_mutex(wp_Mlx* mlx);
 void* wp_mlx_get_classical_key(wp_Mlx* mlx);
 const wp_MlxData* wp_mlx_get_data(const wp_Mlx* mlx);
 int wp_mlx_has_pub(const wp_Mlx* mlx);
@@ -330,6 +336,7 @@ typedef struct wp_MlDsa wp_MlDsa;
 int wp_mldsa_up_ref(wp_MlDsa* mldsa);
 void wp_mldsa_free(wp_MlDsa* mldsa);
 void* wp_mldsa_get_key(wp_MlDsa* mldsa);
+wolfSSL_Mutex* wp_mldsa_get_mutex(wp_MlDsa* mldsa);
 int wp_mldsa_get_sig_size(const wp_MlDsa* mldsa);
 int wp_mldsa_has_private(const wp_MlDsa* mldsa);
 int wp_mldsa_get_level(wp_MlDsa* mldsa);
@@ -397,6 +404,7 @@ extern const OSSL_DISPATCH wp_sha3_256_functions[];
 extern const OSSL_DISPATCH wp_sha3_384_functions[];
 extern const OSSL_DISPATCH wp_sha3_512_functions[];
 
+extern const OSSL_DISPATCH wp_shake_128_functions[];
 extern const OSSL_DISPATCH wp_shake_256_functions[];
 
 /* Cipher implementations. */
@@ -431,6 +439,9 @@ extern const OSSL_DISPATCH wp_aes128wrap_functions[];
 extern const OSSL_DISPATCH wp_aes256cts_functions[];
 extern const OSSL_DISPATCH wp_aes192cts_functions[];
 extern const OSSL_DISPATCH wp_aes128cts_functions[];
+
+extern const OSSL_DISPATCH wp_aes256xts_functions[];
+extern const OSSL_DISPATCH wp_aes128xts_functions[];
 
 extern const OSSL_DISPATCH wp_des3cbc_functions[];
 

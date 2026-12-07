@@ -26,13 +26,10 @@
 #include <openssl/encoder.h>
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
+#include <openssl/cms.h>
+#include <openssl/pem.h>
 
-#include <wolfssl/wolfcrypt/hash.h>
-
-/* Mirror the fallback used in src/wp_ecdsa_sig.c for wolfSSL < v5.9.1. */
-#ifndef WC_MIN_DIGEST_SIZE
-#define WC_MIN_DIGEST_SIZE 20
-#endif
+#include <wolfprovider/internal.h>
 
 #ifdef WP_HAVE_ECC
 
@@ -607,6 +604,84 @@ int test_ecc_p256_get_params_stale_ret(void *data)
     EVP_PKEY_CTX_free(ctx);
     return err;
 }
+
+/* The order from wolfProvider must match the one from the OpenSSL default
+ * provider. xmlsec reads it to size ECDSA signatures in XML. */
+static int test_ecc_get_order_curve(const char* curve)
+{
+    int err = 0;
+    EVP_PKEY* wpKey = NULL;
+    EVP_PKEY* osslKey = NULL;
+    BIGNUM* wpOrder = NULL;
+    BIGNUM* osslOrder = NULL;
+    BIGNUM* bufOrder = NULL;
+    unsigned char buf[128];
+    OSSL_PARAM params[2];
+
+    PRINT_MSG("Get the order of %s", curve);
+
+    wpKey = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "EC", curve);
+    osslKey = EVP_PKEY_Q_keygen(osslLibCtx, NULL, "EC", curve);
+    if ((wpKey == NULL) || (osslKey == NULL)) {
+        PRINT_ERR_MSG("Key generation failed for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(wpKey, OSSL_PKEY_PARAM_EC_ORDER,
+            &wpOrder) != 1)) {
+        PRINT_ERR_MSG("No order from wolfProvider for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (EVP_PKEY_get_bn_param(osslKey,
+            OSSL_PKEY_PARAM_EC_ORDER, &osslOrder) != 1)) {
+        PRINT_ERR_MSG("No order from OpenSSL for %s", curve);
+        err = 1;
+    }
+    if ((err == 0) && (BN_cmp(wpOrder, osslOrder) != 0)) {
+        PRINT_ERR_MSG("Order differs from OpenSSL for %s", curve);
+        err = 1;
+    }
+    /* A larger buffer that was not cleared must still give the right order. */
+    if (err == 0) {
+        memset(buf, 0xff, sizeof(buf));
+        params[0] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_EC_ORDER, buf,
+            sizeof(buf));
+        params[1] = OSSL_PARAM_construct_end();
+        if ((EVP_PKEY_get_params(wpKey, params) != 1) ||
+                (OSSL_PARAM_get_BN(&params[0], &bufOrder) != 1) ||
+                (BN_cmp(bufOrder, osslOrder) != 0)) {
+            PRINT_ERR_MSG("Order wrong in a larger uncleared buffer for %s",
+                curve);
+            err = 1;
+        }
+    }
+
+    BN_free(bufOrder);
+    BN_free(osslOrder);
+    BN_free(wpOrder);
+    EVP_PKEY_free(osslKey);
+    EVP_PKEY_free(wpKey);
+    return err;
+}
+
+int test_ecc_get_order(void *data)
+{
+    int err = 0;
+
+    (void)data;
+
+    err = test_ecc_get_order_curve("P-256");
+#ifdef WP_HAVE_EC_P384
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-384");
+    }
+#endif
+#ifdef WP_HAVE_EC_P521
+    if (err == 0) {
+        err = test_ecc_get_order_curve("P-521");
+    }
+#endif
+    return err;
+}
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P384
@@ -1064,7 +1139,11 @@ int test_ecdh_invalid_kdf_strings(void *data)
         (char *)"X",
         (char *)"X942",
         (char *)"X942KDF",
-        (char *)"X942KDF-AS"
+        (char *)"X942KDF-AS",
+        (char *)OSSL_KDF_NAME_X942KDF_ASN1,
+#ifndef HAVE_X963_KDF
+        (char *)OSSL_KDF_NAME_X963KDF,
+#endif
     };
     size_t i;
 
@@ -1264,56 +1343,18 @@ int test_ecdh_invalid_curve_peer(void *data)
 #endif /* USE_ECC_B_PARAM */
 
 #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
-/* Apply X9.63 KDF using OpenSSL's reference implementation so we can compare
- * against wolfProvider's output. */
-static int test_ecdh_x963_kdf_ref(const unsigned char* secret, size_t secLen,
-    const char* mdName, const unsigned char* ukm, size_t ukmLen,
-    unsigned char* out, size_t outLen)
-{
-    int err = 0;
-    EVP_KDF *kdf = NULL;
-    EVP_KDF_CTX *kctx = NULL;
-    OSSL_PARAM params[4];
-    OSSL_PARAM *p = params;
-
-    kdf = EVP_KDF_fetch(osslLibCtx, OSSL_KDF_NAME_X963KDF, NULL);
-    err = kdf == NULL;
-    if (err == 0) {
-        kctx = EVP_KDF_CTX_new(kdf);
-        err = kctx == NULL;
-    }
-    if (err == 0) {
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
-            (char*)mdName, 0);
-        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY,
-            (unsigned char*)secret, secLen);
-        if (ukm != NULL && ukmLen > 0) {
-            *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO,
-                (unsigned char*)ukm, ukmLen);
-        }
-        *p = OSSL_PARAM_construct_end();
-
-        err = EVP_KDF_derive(kctx, out, outLen, params) <= 0;
-    }
-
-    EVP_KDF_CTX_free(kctx);
-    EVP_KDF_free(kdf);
-    return err;
-}
-
-/* Run wolfProvider's ECDH derive with X9.63 KDF parameters set, returning the
- * KDF output. */
-static int test_ecdh_derive_with_x963(EVP_PKEY *key, EVP_PKEY *peerKey,
-    const char* mdName, size_t outLen, const unsigned char* ukm, size_t ukmLen,
-    unsigned char *out)
+/* ECDH derive with X9.63 KDF set the way CMS does (cms_ec.c). */
+static int test_ecdh_derive_with_x963(OSSL_LIB_CTX* libCtx, EVP_PKEY *key,
+    EVP_PKEY *peerKey, const char* mdName, size_t outLen,
+    const unsigned char* ukm, size_t ukmLen, unsigned char *out)
 {
     int err = 0;
     EVP_PKEY_CTX *ctx = NULL;
-    OSSL_PARAM params[5];
+    OSSL_PARAM params[4];
     OSSL_PARAM *p = params;
-    size_t derivedLen = outLen;
+    size_t derivedLen = 1;
 
-    ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, key, NULL);
+    ctx = EVP_PKEY_CTX_new_from_pkey(libCtx, key, NULL);
     err = ctx == NULL;
     if (err == 0) {
         err = EVP_PKEY_derive_init(ctx) != 1;
@@ -1322,14 +1363,16 @@ static int test_ecdh_derive_with_x963(EVP_PKEY *key, EVP_PKEY *peerKey,
         err = EVP_PKEY_derive_set_peer(ctx, peerKey) != 1;
     }
     if (err == 0) {
-        /* wolfProvider currently maps the X942KDF-ASN1 type string to its
-         * internal X963 KDF implementation (wc_X963_KDF). */
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_EXCHANGE_PARAM_KDF_TYPE,
-            (char*)OSSL_KDF_NAME_X942KDF_ASN1, 0);
+        err = EVP_PKEY_CTX_set_ecdh_kdf_type(ctx,
+            EVP_PKEY_ECDH_KDF_X9_63) != 1;
+    }
+    if (err == 0) {
         *p++ = OSSL_PARAM_construct_utf8_string(OSSL_EXCHANGE_PARAM_KDF_DIGEST,
             (char*)mdName, 0);
-        *p++ = OSSL_PARAM_construct_size_t(OSSL_EXCHANGE_PARAM_KDF_OUTLEN,
-            &outLen);
+        if (outLen != 0) {
+            *p++ = OSSL_PARAM_construct_size_t(OSSL_EXCHANGE_PARAM_KDF_OUTLEN,
+                &outLen);
+        }
         if (ukm != NULL && ukmLen > 0) {
             *p++ = OSSL_PARAM_construct_octet_string(
                 OSSL_EXCHANGE_PARAM_KDF_UKM, (unsigned char*)ukm, ukmLen);
@@ -1339,6 +1382,17 @@ static int test_ecdh_derive_with_x963(EVP_PKEY *key, EVP_PKEY *peerKey,
         err = EVP_PKEY_CTX_set_params(ctx, params) != 1;
     }
     if (err == 0) {
+        err = EVP_PKEY_CTX_get_ecdh_kdf_type(ctx) != EVP_PKEY_ECDH_KDF_X9_63;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_derive(ctx, NULL, &derivedLen) != 1) ||
+            (derivedLen != outLen);
+    }
+    if ((err == 0) && (outLen == 0)) {
+        err = EVP_PKEY_derive(ctx, out, &derivedLen) > 0;
+        ERR_clear_error();
+    }
+    else if (err == 0) {
         err = EVP_PKEY_derive(ctx, out, &derivedLen) != 1;
     }
     if (err == 0 && derivedLen != outLen) {
@@ -1356,6 +1410,8 @@ int test_ecdh_x963_kdf(void *data)
     int err = 0;
     EVP_PKEY *keyA = NULL;
     EVP_PKEY *keyB = NULL;
+    EVP_PKEY *osslKeyA = NULL;
+    EVP_PKEY *osslKeyB = NULL;
     const unsigned char *p;
     unsigned char wpOut[64];
     unsigned char refOut[64];
@@ -1392,6 +1448,18 @@ int test_ecdh_x963_kdf(void *data)
             sizeof(ecc_peerkey_der_256), wpLibCtx, NULL);
         err = keyB == NULL;
     }
+    if (err == 0) {
+        p = ecc_key_der_256;
+        osslKeyA = d2i_PrivateKey_ex(EVP_PKEY_EC, NULL, &p,
+            sizeof(ecc_key_der_256), osslLibCtx, NULL);
+        err = osslKeyA == NULL;
+    }
+    if (err == 0) {
+        p = ecc_peerkey_der_256;
+        osslKeyB = d2i_PrivateKey_ex(EVP_PKEY_EC, NULL, &p,
+            sizeof(ecc_peerkey_der_256), osslLibCtx, NULL);
+        err = osslKeyB == NULL;
+    }
 
     for (i = 0; (err == 0) && (i < sizeof(cases) / sizeof(cases[0])); ++i) {
         const unsigned char *ukmPtr = cases[i].withUkm ? ukm : NULL;
@@ -1400,18 +1468,18 @@ int test_ecdh_x963_kdf(void *data)
         memset(wpOut, 0, sizeof(wpOut));
         memset(refOut, 0, sizeof(refOut));
 
-        err = test_ecdh_derive_with_x963(keyA, keyB, cases[i].md,
+        err = test_ecdh_derive_with_x963(wpLibCtx, keyA, keyB, cases[i].md,
             cases[i].outLen, ukmPtr, ukmLen, wpOut);
         if (err == 0) {
-            err = test_ecdh_x963_kdf_ref(ecc_derived_256,
-                sizeof(ecc_derived_256), cases[i].md, ukmPtr, ukmLen, refOut,
-                cases[i].outLen);
+            err = test_ecdh_derive_with_x963(osslLibCtx, osslKeyA,
+                osslKeyB, cases[i].md, cases[i].outLen, ukmPtr, ukmLen,
+                refOut);
         }
         if (err == 0 && memcmp(wpOut, refOut, cases[i].outLen) != 0) {
             PRINT_ERR_MSG("X9.63 KDF output mismatch (md=%s outLen=%zu ukm=%d)",
                 cases[i].md, cases[i].outLen, cases[i].withUkm);
             PRINT_BUFFER("wolfProvider", wpOut, cases[i].outLen);
-            PRINT_BUFFER("OpenSSL X963KDF", refOut, cases[i].outLen);
+            PRINT_BUFFER("OpenSSL", refOut, cases[i].outLen);
             err = 1;
         }
         /* Any tail bytes beyond outLen must remain untouched - guards against
@@ -1429,12 +1497,108 @@ int test_ecdh_x963_kdf(void *data)
         }
     }
 
+    if (err == 0) {
+        PRINT_MSG("X9.63 KDF output length must be set before deriving");
+        err = test_ecdh_derive_with_x963(osslLibCtx, osslKeyA, osslKeyB,
+            "SHA256", 0, NULL, 0, refOut) ||
+            test_ecdh_derive_with_x963(wpLibCtx, keyA, keyB, "SHA256", 0,
+                NULL, 0, wpOut);
+    }
+
     EVP_PKEY_free(keyA);
     EVP_PKEY_free(keyB);
+    EVP_PKEY_free(osslKeyA);
+    EVP_PKEY_free(osslKeyB);
 
     return err;
 }
 #endif /* HAVE_X963_KDF && WP_HAVE_SHA256 */
+
+#if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
+    defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && !defined(OPENSSL_NO_CMS)
+/* CMS EC recipient (cms_kari.c): encrypt in encCtx, decrypt in decCtx. */
+static int test_ecdh_cms_kari_dir(OSSL_LIB_CTX *encCtx, OSSL_LIB_CTX *decCtx)
+{
+    static const char msg[] = "CMS EC key agreement";
+    int err;
+    const unsigned char *p = ecc_key_der_256;
+    X509 *cert = NULL;
+    EVP_PKEY *key = NULL;
+    STACK_OF(X509) *recips = NULL;
+    EVP_CIPHER *cipher = NULL;
+    CMS_ContentInfo *cms = NULL;
+    CMS_ContentInfo *dec = NULL;
+    BIO *in = NULL;
+    BIO *der = NULL;
+    BIO *out = NULL;
+    char *outData = NULL;
+
+    in = BIO_new_file(CERTS_DIR "/server-ecc.pem", "r");
+    cert = X509_new_ex(encCtx, NULL);
+    err = (in == NULL) || (cert == NULL) ||
+        (PEM_read_bio_X509(in, &cert, NULL, NULL) == NULL);
+    BIO_free(in);
+    in = NULL;
+    if (err == 0) {
+        recips = sk_X509_new_null();
+        err = (recips == NULL) || (sk_X509_push(recips, cert) != 1);
+    }
+    if (err == 0) {
+        cipher = EVP_CIPHER_fetch(encCtx, "AES-128-CBC", NULL);
+        in = BIO_new_mem_buf(msg, sizeof(msg) - 1);
+        der = BIO_new(BIO_s_mem());
+        out = BIO_new(BIO_s_mem());
+        err = (cipher == NULL) || (in == NULL) || (der == NULL) ||
+            (out == NULL);
+    }
+    if (err == 0) {
+        cms = CMS_encrypt_ex(recips, in, cipher, CMS_BINARY, encCtx, NULL);
+        err = (cms == NULL) || (i2d_CMS_bio(der, cms) != 1);
+    }
+    if (err == 0) {
+        key = d2i_PrivateKey_ex(EVP_PKEY_EC, NULL, &p,
+            sizeof(ecc_key_der_256), decCtx, NULL);
+        dec = CMS_ContentInfo_new_ex(decCtx, NULL);
+        err = (key == NULL) || (dec == NULL) ||
+            (d2i_CMS_bio(der, &dec) == NULL);
+    }
+    if (err == 0) {
+        err = CMS_decrypt(dec, key, NULL, NULL, out, CMS_BINARY) != 1;
+    }
+    if (err == 0) {
+        err = (BIO_get_mem_data(out, &outData) != (long)(sizeof(msg) - 1)) ||
+            (memcmp(outData, msg, sizeof(msg) - 1) != 0);
+    }
+
+    BIO_free(out);
+    BIO_free(der);
+    BIO_free(in);
+    CMS_ContentInfo_free(dec);
+    CMS_ContentInfo_free(cms);
+    EVP_CIPHER_free(cipher);
+    sk_X509_free(recips);
+    EVP_PKEY_free(key);
+    X509_free(cert);
+
+    return err;
+}
+
+int test_ecdh_cms_kari(void *data)
+{
+    int err;
+
+    (void)data;
+
+    PRINT_MSG("CMS EC recipient: wolfProvider encrypt, OpenSSL decrypt");
+    err = test_ecdh_cms_kari_dir(wpLibCtx, osslLibCtx);
+    if (err == 0) {
+        PRINT_MSG("CMS EC recipient: OpenSSL encrypt, wolfProvider decrypt");
+        err = test_ecdh_cms_kari_dir(osslLibCtx, wpLibCtx);
+    }
+
+    return err;
+}
+#endif /* HAVE_X963_KDF && HAVE_AES_KEYWRAP && WP_HAVE_AESCBC ... */
 #endif /* WP_HAVE_EC_P256 */
 
 #ifdef WP_HAVE_EC_P192
@@ -1507,6 +1671,7 @@ int test_ecdh_p521(void *data)
 #endif /* WP_HAVE_EC_P521 */
 
 #ifdef WP_HAVE_X25519
+#ifndef WOLFSSL_CURVE25519_BLINDING
 /* RFC 7748 Section 6.1 X25519 test vectors. */
 static const unsigned char x25519_alice_priv[] = {
     0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d,
@@ -1526,6 +1691,7 @@ static const unsigned char x25519_shared_secret[] = {
     0xe0, 0x7e, 0x21, 0xc9, 0x47, 0xd1, 0x9e, 0x33,
     0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42
 };
+#endif
 
 /*
  * X25519 known-answer ECDH test using RFC 7748 Section 6.1 vectors.
@@ -2029,17 +2195,19 @@ int test_ecdsa_p256_pkey(void *data)
     return err;
 }
 
-/* Raw EVP_PKEY_verify must reject inputs below WC_MIN_DIGEST_SIZE. */
+/* Raw ECDSA sign and verify must reject inputs below wolfSSL's minimums. */
 int test_ecdsa_verify_undersized_hash(void *data)
 {
-    /* Boundaries track WC_MIN_DIGEST_SIZE so the assertions stay valid for
-     * whatever hash set the wolfSSL build enabled (typically 20 for SHA-1,
-     * but 16 when MD5 is on or 28+ in FIPS 186-5 builds). */
-    static const size_t sizes[]      = { 0,
-                                         WC_MIN_DIGEST_SIZE - 1,
-                                         WC_MIN_DIGEST_SIZE,
-                                         WC_MAX_DIGEST_SIZE };
-    static const int    expectFail[] = { 1, 1, 0, 0 };
+    /* Minimums vary with the hash set and FIPS level, e.g. 16 with MD5. */
+    static const size_t verifySizes[] = { 0,
+                                          WC_MIN_DIGEST_SIZE_FOR_VERIFY - 1,
+                                          WC_MIN_DIGEST_SIZE_FOR_VERIFY,
+                                          WC_MAX_DIGEST_SIZE };
+    static const size_t signSizes[]   = { 0,
+                                          WC_MIN_DIGEST_SIZE_FOR_SIGN - 1,
+                                          WC_MIN_DIGEST_SIZE_FOR_SIGN,
+                                          WC_MAX_DIGEST_SIZE };
+    static const int    expectFail[]  = { 1, 1, 0, 0 };
     int err;
     size_t i;
     EVP_PKEY *pkey = NULL;
@@ -2056,26 +2224,28 @@ int test_ecdsa_verify_undersized_hash(void *data)
         err = pkey == NULL;
     }
 
-    for (i = 0; (err == 0) && (i < sizeof(sizes)/sizeof(sizes[0])); i++) {
-        PRINT_MSG("verify tbsLen=%zu", sizes[i]);
+    for (i = 0; (err == 0) && (i < sizeof(verifySizes)/sizeof(verifySizes[0]));
+            i++) {
+        PRINT_MSG("verify tbsLen=%zu", verifySizes[i]);
         ecdsaSigLen = sizeof(ecdsaSig);
-        err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, sizes[i], ecdsaSig,
-                                 &ecdsaSigLen);
+        err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, verifySizes[i],
+                                 ecdsaSig, &ecdsaSigLen);
         if (err == 0) {
-            int verifyErr = test_pkey_verify_ecc(pkey, wpLibCtx, buf, sizes[i],
-                                                 ecdsaSig, ecdsaSigLen);
+            int verifyErr = test_pkey_verify_ecc(pkey, wpLibCtx, buf,
+                                                 verifySizes[i], ecdsaSig,
+                                                 ecdsaSigLen);
             err = (verifyErr != 0) != expectFail[i];
         }
     }
 
-    /* Same minimum applies on the sign side: wolfProvider must refuse to
-     * produce a raw signature it would later refuse to verify. */
-    for (i = 0; (err == 0) && (i < sizeof(sizes)/sizeof(sizes[0])); i++) {
+    /* The sign minimum is never below the verify minimum. */
+    for (i = 0; (err == 0) && (i < sizeof(signSizes)/sizeof(signSizes[0]));
+            i++) {
         int signErr;
-        PRINT_MSG("sign tbsLen=%zu", sizes[i]);
+        PRINT_MSG("sign tbsLen=%zu", signSizes[i]);
         ecdsaSigLen = sizeof(ecdsaSig);
-        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, sizes[i], ecdsaSig,
-                                     &ecdsaSigLen);
+        signErr = test_pkey_sign_ecc(pkey, wpLibCtx, buf, signSizes[i],
+                                     ecdsaSig, &ecdsaSigLen);
         err = (signErr != 0) != expectFail[i];
     }
 
@@ -3661,36 +3831,40 @@ static int test_ec_derive_off_curve_peer(void)
 #endif /* WP_HAVE_ECDH */
 
 /*
- * A truncated PEM (header only) must be rejected without an out-of-bounds read
- * in wp_pem2der_convert (base64Data past the buffer / base64Len underflow).
+ * Reject truncated PEM without reading past the input. The longer cases
+ * reach the footer search in wp_pem2der_convert rather than the header guard.
  */
 int test_ec_decode_short_pem(void *data)
 {
     int err = 0;
-    OSSL_DECODER_CTX *dctx = NULL;
-    EVP_PKEY *pkey = NULL;
-    static const char shortPem[] = "-----BEGIN EC PARAMETERS-----\n";
-    const unsigned char *p = (const unsigned char *)shortPem;
-    size_t pLen = sizeof(shortPem) - 1;
+    static const char* shortPem[] = {
+        "-----BEGIN EC PARAMETERS-----\n",
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n",
+        "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END"
+    };
+    size_t i;
 
     (void)data;
 
-    dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "PEM", NULL, "EC",
-        EVP_PKEY_KEY_PARAMETERS, wpLibCtx, NULL);
-    if (dctx == NULL) {
-        err = 1;
-    }
-    if (err == 0) {
-        /* Truncated PEM simply fails to decode; must not read out of bounds. */
-        (void)OSSL_DECODER_from_data(dctx, &p, &pLen);
-        if (pkey != NULL) {
-            PRINT_ERR_MSG("Truncated PEM unexpectedly produced a key");
+    for (i = 0; !err && (i < sizeof(shortPem) / sizeof(shortPem[0])); i++) {
+        OSSL_DECODER_CTX* dctx;
+        EVP_PKEY* pkey = NULL;
+        const unsigned char* p = (const unsigned char*)shortPem[i];
+        size_t pLen = XSTRLEN(shortPem[i]);
+
+        ERR_clear_error();
+        dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "PEM", NULL, "EC",
+            EVP_PKEY_KEY_PARAMETERS, wpLibCtx, "provider=wolfprov");
+        err = (dctx == NULL);
+        if (!err && ((OSSL_DECODER_from_data(dctx, &p, &pLen) != 0) ||
+                (pkey != NULL))) {
+            PRINT_ERR_MSG("Truncated PEM unexpectedly decoded");
             err = 1;
         }
+        OSSL_DECODER_CTX_free(dctx);
+        EVP_PKEY_free(pkey);
+        ERR_clear_error();
     }
-
-    OSSL_DECODER_CTX_free(dctx);
-    EVP_PKEY_free(pkey);
     return err;
 }
 

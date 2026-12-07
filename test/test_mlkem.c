@@ -162,10 +162,11 @@ int test_mlkem_keygen(void* data)
 /**
  * Test ML-KEM raw key import/export round-trip.
  *
- * For each level: keygen, export both pub and priv via EVP_PKEY_todata,
+ * For each level: keygen, read both pub and priv as key parameters,
  * import into a fresh EVP_PKEY via EVP_PKEY_fromdata, re-export, and verify
  * the bytes match exactly. Proves the OSSL_PARAM marshaling for raw keys is
  * lossless in both directions.
+ * Also import the public key with private-key selection.
  */
 int test_mlkem_import_export_roundtrip(void* data)
 {
@@ -173,13 +174,17 @@ int test_mlkem_import_export_roundtrip(void* data)
     size_t i;
     EVP_PKEY* k1 = NULL;
     EVP_PKEY* k2 = NULL;
+    EVP_PKEY* k3 = NULL;
     EVP_PKEY_CTX* ctx = NULL;
     OSSL_PARAM* params = NULL;
+    OSSL_PARAM pubParams[2];
     unsigned char* pub1 = NULL;
     unsigned char* pub2 = NULL;
+    unsigned char* pub3 = NULL;
     unsigned char* priv1 = NULL;
     unsigned char* priv2 = NULL;
-    size_t pub1Len = 0, pub2Len = 0, priv1Len = 0, priv2Len = 0;
+    size_t pub1Len = 0, pub2Len = 0, pub3Len = 0;
+    size_t priv1Len = 0, priv2Len = 0;
 
     (void)data;
 
@@ -249,15 +254,40 @@ int test_mlkem_import_export_roundtrip(void* data)
                 (memcmp(priv1, priv2, priv1Len) != 0);
             if (err) PRINT_ERR_MSG("Private key roundtrip mismatch");
         }
+        if (err == 0) {
+            const int selection = OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS |
+                OSSL_KEYMGMT_SELECT_PRIVATE_KEY;
+            const OSSL_PARAM* types = EVP_PKEY_fromdata_settable(ctx, selection);
+
+            pubParams[0] = OSSL_PARAM_construct_octet_string(
+                OSSL_PKEY_PARAM_PUB_KEY, pub1, pub1Len);
+            pubParams[1] = OSSL_PARAM_construct_end();
+            err = (OSSL_PARAM_locate_const(types, OSSL_PKEY_PARAM_PUB_KEY) ==
+                NULL) || (OSSL_PARAM_locate_const(types,
+                OSSL_PKEY_PARAM_PRIV_KEY) == NULL) ||
+                (EVP_PKEY_fromdata_init(ctx) != 1) ||
+                (EVP_PKEY_fromdata(ctx, &k3, selection, pubParams) != 1);
+            if (err) PRINT_ERR_MSG("Public key import failed");
+        }
+        if (err == 0) {
+            err = mlkem_get_pub(k3, &pub3, &pub3Len);
+        }
+        if (err == 0) {
+            err = (pub1Len != pub3Len) ||
+                (memcmp(pub1, pub3, pub1Len) != 0);
+            if (err) PRINT_ERR_MSG("Imported public key mismatch");
+        }
 
         OPENSSL_free(pub1); pub1 = NULL;
         OPENSSL_free(pub2); pub2 = NULL;
+        OPENSSL_free(pub3); pub3 = NULL;
         OPENSSL_clear_free(priv1, priv1Len); priv1 = NULL; priv1Len = 0;
         OPENSSL_clear_free(priv2, priv2Len); priv2 = NULL; priv2Len = 0;
         OSSL_PARAM_free(params); params = NULL;
         EVP_PKEY_CTX_free(ctx); ctx = NULL;
         EVP_PKEY_free(k1); k1 = NULL;
         EVP_PKEY_free(k2); k2 = NULL;
+        EVP_PKEY_free(k3); k3 = NULL;
     }
     return err;
 }
@@ -1120,5 +1150,481 @@ int test_mlx_dup(void* data)
 
     return err;
 }
+
+/**
+ * Encapsulate with one key and decapsulate with the other.
+ *
+ * @param [in] lvl      Parameter set being tested.
+ * @param [in] encKey   Key to encapsulate with.
+ * @param [in] encCtx   Library context owning the encapsulating key.
+ * @param [in] encProp  Property query for the encapsulating provider.
+ * @param [in] decKey   Key to decapsulate with.
+ * @param [in] decCtx   Library context owning the decapsulating key.
+ * @param [in] decProp  Property query for the decapsulating provider.
+ * @return  0 on success, non-zero on failure.
+ */
+static int mlkem_cross_use(const mlkem_test_level* lvl, EVP_PKEY* encKey,
+    OSSL_LIB_CTX* encCtx, const char* encProp, EVP_PKEY* decKey,
+    OSSL_LIB_CTX* decCtx, const char* decProp)
+{
+    int err = 0;
+    EVP_PKEY_CTX* ectx = NULL;
+    EVP_PKEY_CTX* dctx = NULL;
+    unsigned char* ct = NULL;
+    unsigned char* ss1 = NULL;
+    unsigned char* ss2 = NULL;
+    size_t ctLen = 0;
+    size_t ss1Len = 0;
+    size_t ss2Len = 0;
+
+    ectx = EVP_PKEY_CTX_new_from_pkey(encCtx, encKey, encProp);
+    err = (ectx == NULL) || (EVP_PKEY_encapsulate_init(ectx, NULL) != 1);
+    if (err == 0) {
+        err = EVP_PKEY_encapsulate(ectx, NULL, &ctLen, NULL, &ss1Len) != 1;
+    }
+    if (err == 0) {
+        ct = (unsigned char*)OPENSSL_malloc(ctLen);
+        ss1 = (unsigned char*)OPENSSL_malloc(ss1Len);
+        err = (ct == NULL) || (ss1 == NULL);
+    }
+    if (err == 0) {
+        err = EVP_PKEY_encapsulate(ectx, ct, &ctLen, ss1, &ss1Len) != 1;
+    }
+    if (err == 0) {
+        err = (ctLen != lvl->ctSize);
+        if (err) {
+            PRINT_ERR_MSG("Unexpected ciphertext size crossing providers");
+        }
+    }
+    if (err == 0) {
+        dctx = EVP_PKEY_CTX_new_from_pkey(decCtx, decKey, decProp);
+        err = (dctx == NULL) || (EVP_PKEY_decapsulate_init(dctx, NULL) != 1);
+    }
+    if (err == 0) {
+        ss2Len = ss1Len;
+        ss2 = (unsigned char*)OPENSSL_malloc(ss2Len);
+        err = (ss2 == NULL);
+    }
+    if (err == 0) {
+        err = EVP_PKEY_decapsulate(dctx, ss2, &ss2Len, ct, ctLen) != 1;
+        if (err) {
+            PRINT_ERR_MSG("Decapsulate of other provider's ciphertext failed");
+        }
+    }
+    if (err == 0) {
+        err = (ss1Len != ss2Len) || (memcmp(ss1, ss2, ss1Len) != 0);
+        if (err) {
+            PRINT_ERR_MSG("Shared secret differs across providers");
+        }
+    }
+
+    OPENSSL_free(ct);
+    OPENSSL_clear_free(ss1, ss1Len);
+    OPENSSL_clear_free(ss2, ss2Len);
+    EVP_PKEY_CTX_free(ectx);
+    EVP_PKEY_CTX_free(dctx);
+    return err;
+}
+
+/**
+ * Export the raw public and private key through the key management export.
+ *
+ * EVP_PKEY_todata reaches the provider's export function, which the
+ * parameter getters do not.
+ *
+ * @param [in]  pkey     ML-KEM key.
+ * @param [out] pub      Public key bytes (caller frees).
+ * @param [out] pubLen   Length of public key.
+ * @param [out] priv     Private key bytes (caller frees).
+ * @param [out] privLen  Length of private key.
+ * @return  0 on success, non-zero on failure.
+ */
+static int mlkem_export_raw_pair(EVP_PKEY* pkey, unsigned char** pub,
+    size_t* pubLen, unsigned char** priv, size_t* privLen)
+{
+    int err;
+    OSSL_PARAM* params = NULL;
+    const OSSL_PARAM* p;
+
+    *pub = NULL;
+    *priv = NULL;
+
+    err = EVP_PKEY_todata(pkey, EVP_PKEY_KEYPAIR, &params) != 1;
+    if (err) {
+        PRINT_ERR_MSG("Export of raw key from provider failed");
+    }
+    if (err == 0) {
+        p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PUB_KEY);
+        err = (p == NULL)
+            || (OSSL_PARAM_get_octet_string(p, (void**)pub, 0, pubLen) != 1);
+    }
+    if (err == 0) {
+        p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PRIV_KEY);
+        err = (p == NULL)
+            || (OSSL_PARAM_get_octet_string(p, (void**)priv, 0, privLen) != 1);
+    }
+    if (err) {
+        OPENSSL_free(*pub);
+        *pub = NULL;
+    }
+
+    OSSL_PARAM_free(params);
+    return err;
+}
+
+/**
+ * Move a raw ML-KEM key from one provider to the other and use it.
+ *
+ * Exports the raw public and private keys from a key generated in the
+ * source provider through the key management export, imports them into the
+ * destination provider and checks the public key read back is unchanged.
+ * Each key then decapsulates a ciphertext made for the other, so both
+ * imported halves are shown to be usable rather than merely byte equal.
+ *
+ * @param [in] lvl      Parameter set being tested.
+ * @param [in] srcCtx   Library context to generate the key in.
+ * @param [in] srcProp  Property query for the source provider.
+ * @param [in] dstCtx   Library context to import the key into.
+ * @param [in] dstProp  Property query for the destination provider.
+ * @return  0 on success, non-zero on failure.
+ */
+static int mlkem_cross_transfer(const mlkem_test_level* lvl,
+    OSSL_LIB_CTX* srcCtx, const char* srcProp, OSSL_LIB_CTX* dstCtx,
+    const char* dstProp)
+{
+    int err = 0;
+    EVP_PKEY* src = NULL;
+    EVP_PKEY* dst = NULL;
+    EVP_PKEY_CTX* ctx = NULL;
+    OSSL_PARAM* params = NULL;
+    unsigned char* pub = NULL;
+    unsigned char* pub2 = NULL;
+    unsigned char* priv = NULL;
+    size_t pubLen = 0;
+    size_t pub2Len = 0;
+    size_t privLen = 0;
+
+    err = wp_test_mlkem_keygen_ex(srcCtx, srcProp, lvl->name, &src);
+    if (err == 0) {
+        err = mlkem_export_raw_pair(src, &pub, &pubLen, &priv, &privLen);
+    }
+    if (err == 0) {
+        err = (pubLen != lvl->pubKeySize) || (privLen != lvl->privKeySize);
+        if (err) {
+            PRINT_ERR_MSG("Raw key sizes do not match the parameter set");
+        }
+    }
+
+    if (err == 0) {
+        ctx = EVP_PKEY_CTX_new_from_name(dstCtx, lvl->name, dstProp);
+        err = (ctx == NULL) || (EVP_PKEY_fromdata_init(ctx) != 1);
+    }
+    if (err == 0) {
+        OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
+
+        err = (bld == NULL)
+            || OSSL_PARAM_BLD_push_octet_string(bld,
+                OSSL_PKEY_PARAM_PUB_KEY, pub, pubLen) != 1
+            || OSSL_PARAM_BLD_push_octet_string(bld,
+                OSSL_PKEY_PARAM_PRIV_KEY, priv, privLen) != 1;
+        if (err == 0) {
+            params = OSSL_PARAM_BLD_to_param(bld);
+            err = (params == NULL);
+        }
+        OSSL_PARAM_BLD_free(bld);
+    }
+    if (err == 0) {
+        err = EVP_PKEY_fromdata(ctx, &dst, EVP_PKEY_KEYPAIR, params) != 1;
+        if (err) {
+            PRINT_ERR_MSG("Import of raw key into other provider failed");
+        }
+    }
+    if (err == 0) {
+        err = mlkem_get_pub(dst, &pub2, &pub2Len);
+    }
+    if (err == 0) {
+        err = (pubLen != pub2Len) || (memcmp(pub, pub2, pubLen) != 0);
+        if (err) {
+            PRINT_ERR_MSG("Public key changed crossing providers");
+        }
+    }
+    if (err == 0) {
+        err = mlkem_cross_use(lvl, dst, dstCtx, dstProp, src, srcCtx,
+            srcProp);
+    }
+    /* And the other way round, so the imported private key decapsulates. */
+    if (err == 0) {
+        err = mlkem_cross_use(lvl, src, srcCtx, srcProp, dst, dstCtx,
+            dstProp);
+    }
+
+    OPENSSL_free(pub);
+    OPENSSL_free(pub2);
+    OPENSSL_clear_free(priv, privLen);
+    OSSL_PARAM_free(params);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(src);
+    EVP_PKEY_free(dst);
+    return err;
+}
+
+/**
+ * Test raw ML-KEM keys moving between wolfProvider and OpenSSL.
+ *
+ * Covers both directions for every parameter set. wolfProvider has no
+ * ASN.1 encoder for ML-KEM, so the raw parameter interface is the only
+ * way a key can cross between providers.
+ */
+int test_mlkem_cross_provider_raw(void* data)
+{
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < MLKEM_LEVEL_COUNT); i++) {
+        const mlkem_test_level* lvl = &mlkem_levels[i];
+
+        PRINT_MSG("Cross-provider raw key OpenSSL to wolfProvider %s",
+            lvl->name);
+        err = mlkem_cross_transfer(lvl, osslLibCtx, "provider=default",
+            wpLibCtx, NULL);
+        if (err == 0) {
+            PRINT_MSG("Cross-provider raw key wolfProvider to OpenSSL %s",
+                lvl->name);
+            err = mlkem_cross_transfer(lvl, wpLibCtx, NULL, osslLibCtx,
+                "provider=default");
+        }
+    }
+    return err;
+}
+
+/* Largest hybrid public key: ML-KEM-1024 plus a P-384 point. */
+#define WP_MLX_MATCH_PUB_SZ     2048
+
+/* Import a public-only hybrid key from its encoding. */
+static int wp_test_mlx_import_pub(const char* name, unsigned char* pub,
+    size_t len, EVP_PKEY** pkey)
+{
+    int err;
+    EVP_PKEY_CTX* ctx;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, pub,
+        len);
+    params[1] = OSSL_PARAM_construct_end();
+    ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, name, NULL);
+    err = (ctx == NULL) || (EVP_PKEY_fromdata_init(ctx) != 1) ||
+          (EVP_PKEY_fromdata(ctx, pkey, EVP_PKEY_PUBLIC_KEY, params) != 1);
+    EVP_PKEY_CTX_free(ctx);
+    return err;
+}
+
+/*
+ * EVP_PKEY_eq on hybrid keys: equal to a key holding the same public key, and
+ * unequal when only one component (ML-KEM or classical) differs.
+ */
+int test_mlx_match(void* data)
+{
+    /* Where the two components meet in each group's public encoding:
+     * X25519MLKEM768 puts ML-KEM first, the NIST-curve groups the point. */
+    static const struct {
+        const char* name;
+        size_t split;
+    } groups[] = {
+        { "X25519MLKEM768",     WC_ML_KEM_768_PUBLIC_KEY_SIZE },
+        { "SecP256r1MLKEM768",  65 },
+        { "SecP384r1MLKEM1024", 97 },
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < sizeof(groups) / sizeof(groups[0])); i++) {
+        EVP_PKEY* k = NULL;
+        EVP_PKEY* k2 = NULL;
+        unsigned char* pub = NULL;
+        unsigned char* pub2 = NULL;
+        size_t pubLen = 0;
+        size_t pub2Len = 0;
+        size_t split = groups[i].split;
+        unsigned char mix[WP_MLX_MATCH_PUB_SZ];
+        int v;
+
+        PRINT_MSG("EVP_PKEY_eq on %s", groups[i].name);
+        err = wp_test_mlx_keygen(groups[i].name, &k);
+        if (err == 0) {
+            err = wp_test_mlx_keygen(groups[i].name, &k2);
+        }
+        if (err == 0) {
+            err = mlkem_get_pub(k, &pub, &pubLen);
+        }
+        if (err == 0) {
+            err = mlkem_get_pub(k2, &pub2, &pub2Len);
+        }
+        if (err == 0) {
+            err = (pubLen != pub2Len) || (pubLen > sizeof(mix)) ||
+                  (split >= pubLen);
+        }
+        /* v 0: k's own public key; v 1 and 2: one component from k2. */
+        for (v = 0; (err == 0) && (v < 3); v++) {
+            EVP_PKEY* m = NULL;
+
+            memcpy(mix, pub, pubLen);
+            if (v == 1) {
+                memcpy(mix, pub2, split);
+            }
+            else if (v == 2) {
+                memcpy(mix + split, pub2 + split, pubLen - split);
+            }
+            err = wp_test_mlx_import_pub(groups[i].name, mix, pubLen, &m);
+            /* Exactly 1 for the same key, exactly 0 (not an error) else. */
+            if ((err == 0) && (EVP_PKEY_eq(k, m) != ((v == 0) ? 1 : 0))) {
+                PRINT_ERR_MSG("%s: EVP_PKEY_eq wrong for variant %d",
+                    groups[i].name, v);
+                err = 1;
+            }
+            EVP_PKEY_free(m);
+        }
+
+        OPENSSL_free(pub);
+        OPENSSL_free(pub2);
+        EVP_PKEY_free(k2);
+        EVP_PKEY_free(k);
+    }
+
+    return err;
+}
+
+/*
+ * Concurrency: threads share one key, each operation with its own
+ * EVP_PKEY_CTX. The wolfCrypt key holds hash state that every operation
+ * updates, so the provider must hold the key mutex. Run this under
+ * ThreadSanitizer - a plain pass proves little on its own.
+ */
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+
+#include <pthread.h>
+
+#define WP_MLKEM_CONC_THREADS   4
+#define WP_MLKEM_CONC_ITERS     30
+/* Fits the largest ciphertext, secret and public key of the tested groups. */
+#define WP_MLKEM_CONC_BUF_SZ    2048
+
+/* Per-thread state; pkey is deliberately shared by every worker. */
+typedef struct {
+    EVP_PKEY* pkey;
+    int       err;
+} wp_mlkem_conc_arg;
+
+/* Encapsulate and decapsulate with the shared key, then duplicate it, compare
+ * the copy and read the public key. Dup, match and get_params each encode the
+ * key through their own dispatch entry, and encoding updates the key too. */
+static void* wp_mlkem_conc_worker(void* arg)
+{
+    wp_mlkem_conc_arg* a = (wp_mlkem_conc_arg*)arg;
+    unsigned char ct[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char ss[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char ss2[WP_MLKEM_CONC_BUF_SZ];
+    unsigned char pub[WP_MLKEM_CONC_BUF_SZ];
+    int err = 0;
+    int i;
+
+    for (i = 0; (err == 0) && (i < WP_MLKEM_CONC_ITERS); i++) {
+        EVP_PKEY_CTX* ctx;
+        size_t ctLen = sizeof(ct);
+        size_t ssLen = sizeof(ss);
+        size_t ss2Len = sizeof(ss2);
+        size_t pubLen = 0;
+        EVP_PKEY* dup = NULL;
+
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, a->pkey, NULL);
+        err = (ctx == NULL);
+        if (err == 0) {
+            err = (EVP_PKEY_encapsulate_init(ctx, NULL) != 1) ||
+                  (EVP_PKEY_encapsulate(ctx, ct, &ctLen, ss, &ssLen) != 1);
+        }
+        if (err == 0) {
+            err = (EVP_PKEY_decapsulate_init(ctx, NULL) != 1) ||
+                  (EVP_PKEY_decapsulate(ctx, ss2, &ss2Len, ct, ctLen) != 1);
+        }
+        if (err == 0) {
+            err = (ss2Len != ssLen) || (memcmp(ss, ss2, ssLen) != 0);
+        }
+        if (err == 0) {
+            dup = EVP_PKEY_dup(a->pkey);
+            err = (dup == NULL) || (EVP_PKEY_eq(a->pkey, dup) != 1);
+        }
+        if (err == 0) {
+            err = EVP_PKEY_get_octet_string_param(a->pkey,
+                OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub), &pubLen) != 1;
+        }
+        EVP_PKEY_free(dup);
+        EVP_PKEY_CTX_free(ctx);
+    }
+
+    a->err = err;
+    return NULL;
+}
+
+int test_mlkem_concurrent_ops(void* data)
+{
+    /* Pure ML-KEM, and both hybrid families: the classical half (ECC or
+     * X25519) also uses the shared key. */
+    static const char* const names[] = {
+        "ML-KEM-768", "SecP256r1MLKEM768", "X25519MLKEM768"
+    };
+    int err = 0;
+    size_t n;
+
+    (void)data;
+
+    for (n = 0; (err == 0) && (n < sizeof(names) / sizeof(names[0])); n++) {
+        EVP_PKEY* pkey = NULL;
+        wp_mlkem_conc_arg args[WP_MLKEM_CONC_THREADS];
+        pthread_t threads[WP_MLKEM_CONC_THREADS];
+        int created = 0;
+        int i;
+
+        PRINT_MSG("One %s key shared by %d threads", names[n],
+            WP_MLKEM_CONC_THREADS);
+        err = wp_test_mlkem_keygen(names[n], &pkey);
+        for (i = 0; (err == 0) && (i < WP_MLKEM_CONC_THREADS); i++) {
+            args[i].pkey = pkey;
+            args[i].err = 0;
+            if (pthread_create(&threads[i], NULL, wp_mlkem_conc_worker,
+                    &args[i]) != 0) {
+                err = 1;
+            }
+            else {
+                created++;
+            }
+        }
+        for (i = 0; i < created; i++) {
+            pthread_join(threads[i], NULL);
+            if (args[i].err != 0) {
+                PRINT_ERR_MSG("%s: concurrent thread %d failed", names[n], i);
+                err = 1;
+            }
+        }
+        EVP_PKEY_free(pkey);
+    }
+
+    return err;
+}
+
+#else
+
+int test_mlkem_concurrent_ops(void* data)
+{
+    (void)data;
+
+    PRINT_MSG("No pthreads in this build - ML-KEM concurrency test not run");
+
+    return 0;
+}
+
+#endif /* HAVE_PTHREAD && !WP_SINGLE_THREADED */
 
 #endif /* WP_HAVE_MLKEM */

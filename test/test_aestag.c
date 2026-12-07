@@ -19,6 +19,7 @@
  */
 
 #include "unit.h"
+#include <openssl/err.h>
 #include <wolfprovider/wp_wolfprov.h>
 
 #ifndef EVP_CCM_TLS_FIXED_IV_LEN
@@ -734,6 +735,8 @@ static int test_aes_tag_fixed(void *data, const char *cipher,
         err = test_aes_tag_dec_multi(wcipher, key, iv, ivLen, aad, msg, sizeof(msg),
                                enc, tag, dec);
     }
+#ifdef WOLFSSL_AESGCM_STREAM
+    /* Module-generated IV encryption needs streaming for multipart input. */
     if (err == 0) {
         PRINT_MSG("Encrypt with wolfprovider (multiple updates)");
         err = test_aes_tag_fixed_enc_multi(wcipher, key, iv, ivFixedLen, ivLen, aad,
@@ -744,6 +747,7 @@ static int test_aes_tag_fixed(void *data, const char *cipher,
         err = test_aes_tag_dec_multi(ocipher, key, iv, ivLen, aad, msg,
                                sizeof(msg), enc, tag, dec);
     }
+#endif
     if (err == 0) {
         PRINT_MSG("Encrypt with wolfprovider");
         err = test_aes_tag_enc_ossh(wcipher, key, iv,
@@ -1329,6 +1333,328 @@ int test_aes_gcm_tls_multi_record(void *data)
         if (err == 0) {
             err = memcmp(rec[i] + EVP_GCM_TLS_EXPLICIT_IV_LEN, msg,
                          sizeof(msg)) != 0;
+        }
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(wcipher);
+    EVP_CIPHER_free(ocipher);
+
+    return err;
+}
+
+/******************************************************************************/
+
+/* IV-fixed then IV-gen per message on one context: each IV keeps the fixed
+ * field, differs from every earlier one and decrypts with OpenSSL. */
+int test_aes_gcm_iv_gen_multi(void *data)
+{
+    int err;
+    int i;
+    int j;
+    int outLen;
+    unsigned char msg[] = "Test pattern";
+    unsigned char aad[] = "AAD";
+    unsigned char key[16];
+    unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN];
+    unsigned char iv[8][12];
+    unsigned char abandonedIv[sizeof(iv[0])];
+    unsigned char enc[sizeof(msg)];
+    unsigned char tag[AES_BLOCK_SIZE];
+    unsigned char dec[sizeof(msg)];
+    int numIv = (int)(sizeof(iv) / sizeof(iv[0]));
+    EVP_CIPHER* ocipher = NULL;
+    EVP_CIPHER* wcipher = NULL;
+    EVP_CIPHER_CTX* ctx = NULL;
+
+    (void)data;
+
+    ocipher = EVP_CIPHER_fetch(osslLibCtx, "AES-128-GCM", "");
+    wcipher = EVP_CIPHER_fetch(wpLibCtx, "AES-128-GCM", "");
+    err = (ocipher == NULL) || (wcipher == NULL);
+    if (err == 0) {
+        err = (RAND_bytes(key, (int)sizeof(key)) != 1) ||
+              (RAND_bytes(fixed, (int)sizeof(fixed)) != 1);
+    }
+    if (err == 0) {
+        err = (ctx = EVP_CIPHER_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_EncryptInit(ctx, wcipher, key, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                                  (int)sizeof(fixed), fixed) != 1;
+    }
+    if (err == 0) {
+        PRINT_MSG("Request two IVs before encrypting");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  sizeof(abandonedIv), abandonedIv) != 1 ||
+            memcmp(abandonedIv, fixed, sizeof(fixed)) != 0;
+    }
+
+    for (i = 0; (err == 0) && (i < numIv); i++) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  (int)sizeof(iv[i]), iv[i]) != 1;
+        if (err == 0) {
+            PRINT_BUFFER("IV", iv[i], sizeof(iv[i]));
+            err = memcmp(iv[i], fixed, sizeof(fixed)) != 0 ||
+                memcmp(iv[i], abandonedIv, sizeof(abandonedIv)) == 0;
+        }
+        for (j = 0; (err == 0) && (j < i); j++) {
+            err = memcmp(iv[i], iv[j], sizeof(iv[i])) == 0;
+        }
+        if (err == 0) {
+            err = EVP_EncryptUpdate(ctx, NULL, &outLen, aad,
+                                    (int)strlen((char *)aad)) != 1;
+        }
+        if (err == 0) {
+            err = EVP_EncryptUpdate(ctx, enc, &outLen, msg,
+                                    (int)sizeof(msg)) != 1;
+        }
+        if (err == 0) {
+            err = EVP_EncryptFinal_ex(ctx, enc + outLen, &outLen) != 1;
+        }
+        if (err == 0) {
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                      (int)sizeof(tag), tag) != 1;
+        }
+        if (err == 0) {
+            PRINT_MSG("Decrypt with OpenSSL - message %d", i);
+            err = test_aes_tag_dec(ocipher, key, iv[i], (int)sizeof(iv[i]),
+                                   aad, msg, (int)sizeof(msg), enc, tag, dec,
+                                   0, 0);
+        }
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(wcipher);
+    EVP_CIPHER_free(ocipher);
+
+    return err;
+}
+
+#ifndef WOLFSSL_AESGCM_STREAM
+int test_aes_gcm_iv_gen_single_update(void *data)
+{
+    int err;
+    int outLen;
+    unsigned char key[16] = { 0 };
+    unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN] = { 1, 2, 3, 4 };
+    unsigned char aad[] = "AAD";
+    unsigned char freshAad[] = "Fresh AAD";
+    unsigned char msg[] = "Test pattern";
+    unsigned char iv[2][12];
+    unsigned char enc[sizeof(msg)];
+    unsigned char rejected[sizeof(msg)];
+    unsigned char sentinel[sizeof(msg)];
+    unsigned char tag[AES_BLOCK_SIZE];
+    unsigned char dec[sizeof(msg)];
+    EVP_CIPHER *wp = EVP_CIPHER_fetch(wpLibCtx, "AES-128-GCM", NULL);
+    EVP_CIPHER *ossl = EVP_CIPHER_fetch(osslLibCtx, "AES-128-GCM", NULL);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+
+    (void)data;
+
+    err = (wp == NULL) || (ossl == NULL) || (ctx == NULL) ||
+        (EVP_EncryptInit(ctx, wp, key, NULL) != 1) ||
+        (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED, sizeof(fixed),
+            fixed) != 1) ||
+        (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN, sizeof(iv[0]),
+            iv[0]) != 1) ||
+        (EVP_EncryptUpdate(ctx, NULL, &outLen, aad, sizeof(aad) - 1) != 1) ||
+        (EVP_EncryptUpdate(ctx, enc, &outLen, msg, sizeof(msg)) != 1) ||
+        (outLen != (int)sizeof(msg));
+    if (err == 0) {
+        PRINT_MSG("Module-generated IV tag is unavailable before final");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+            tag) > 0;
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("A second module-generated IV payload update fails");
+        memset(sentinel, 0xa5, sizeof(sentinel));
+        memcpy(rejected, sentinel, sizeof(rejected));
+        outLen = -1;
+        err = (EVP_EncryptUpdate(ctx, rejected, &outLen, msg, sizeof(msg))
+            != 0) || (outLen != 0) ||
+            (memcmp(rejected, sentinel, sizeof(rejected)) != 0);
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("Final and tag retrieval fail after a rejected update");
+        err = (EVP_EncryptFinal_ex(ctx, enc, &outLen) > 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) > 0);
+        ERR_clear_error();
+    }
+    if (err == 0) {
+        PRINT_MSG("A fresh module IV starts a new operation after rejection");
+        err = (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN, sizeof(iv[1]),
+                iv[1]) != 1) || (memcmp(iv[0], iv[1], sizeof(iv[0])) == 0) ||
+            (EVP_EncryptUpdate(ctx, NULL, &outLen, freshAad,
+                sizeof(freshAad) - 1) != 1) ||
+            (EVP_EncryptFinal_ex(ctx, enc, &outLen) != 1) || (outLen != 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) != 1) ||
+            test_aes_tag_dec(ossl, key, iv[1], sizeof(iv[1]), freshAad, msg,
+                0, enc, tag, dec, 0, 0);
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(wp);
+    EVP_CIPHER_free(ossl);
+    return err;
+}
+#endif /* !WOLFSSL_AESGCM_STREAM */
+
+/******************************************************************************/
+
+/* An IV from IV-gen is not handed out again after an abandoned message, the
+ * same key set again, or a switch to decrypt and back (which may fail). */
+int test_aes_gcm_iv_gen_reuse(void *data)
+{
+    int err;
+    int i;
+    int outLen;
+    unsigned char msg[] = "Test pattern";
+    unsigned char aad[] = "AAD";
+    unsigned char tlsAad[EVP_AEAD_TLS1_AAD_LEN] = {0,};
+    unsigned char key[16];
+    unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN];
+    unsigned char iv[4][12];
+    unsigned char rec[48];
+    unsigned char enc[sizeof(msg)];
+    unsigned char tag[AES_BLOCK_SIZE];
+    unsigned char dec[sizeof(msg)];
+    EVP_CIPHER* ocipher = NULL;
+    EVP_CIPHER* wcipher = NULL;
+    EVP_CIPHER_CTX* ctx = NULL;
+
+    (void)data;
+
+    tlsAad[8]  = 23;
+    tlsAad[9]  = 3;
+    tlsAad[10] = 3;
+    tlsAad[12] = sizeof(rec) - EVP_GCM_TLS_TAG_LEN;
+
+    ocipher = EVP_CIPHER_fetch(osslLibCtx, "AES-128-GCM", "");
+    wcipher = EVP_CIPHER_fetch(wpLibCtx, "AES-128-GCM", "");
+    err = (ocipher == NULL) || (wcipher == NULL);
+    if (err == 0) {
+        err = (RAND_bytes(key, (int)sizeof(key)) != 1) ||
+              (RAND_bytes(fixed, (int)sizeof(fixed)) != 1);
+    }
+    if (err == 0) {
+        err = (ctx = EVP_CIPHER_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_EncryptInit(ctx, wcipher, key, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                                  (int)sizeof(fixed), fixed) != 1;
+    }
+
+    /* Message 0 produces ciphertext and is abandoned before final. */
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  (int)sizeof(iv[0]), iv[0]) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, enc, &outLen, msg, (int)sizeof(msg)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptInit_ex(ctx, NULL, NULL, NULL, NULL) != 1;
+    }
+
+    /* Message 1 needs a new IV and still decrypts. */
+    if (err == 0) {
+        PRINT_MSG("IV-gen after an abandoned message");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  (int)sizeof(iv[1]), iv[1]) != 1;
+    }
+    if (err == 0) {
+        PRINT_BUFFER("IV 0", iv[0], sizeof(iv[0]));
+        PRINT_BUFFER("IV 1", iv[1], sizeof(iv[1]));
+        err = memcmp(iv[0], iv[1], sizeof(iv[0])) == 0;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, NULL, &outLen, aad,
+                                (int)strlen((char *)aad)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, enc, &outLen, msg, (int)sizeof(msg)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptFinal_ex(ctx, enc + outLen, &outLen) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                  (int)sizeof(tag), tag) != 1;
+    }
+    if (err == 0) {
+        err = test_aes_tag_dec(ocipher, key, iv[1], (int)sizeof(iv[1]), aad,
+                               msg, (int)sizeof(msg), enc, tag, dec, 0, 0);
+    }
+
+    /* Message 2 after the same key is set again needs a new IV. */
+    if (err == 0) {
+        PRINT_MSG("IV-gen after the same key is set again");
+        err = EVP_EncryptInit_ex(ctx, NULL, NULL, key, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                                  (int)sizeof(iv[2]), iv[2]) != 1;
+    }
+    for (i = 0; (err == 0) && (i < 2); i++) {
+        err = memcmp(iv[2], iv[i], sizeof(iv[2])) == 0;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, NULL, &outLen, aad,
+                                (int)strlen((char *)aad)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, enc, &outLen, msg, (int)sizeof(msg)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptFinal_ex(ctx, enc + outLen, &outLen) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                  (int)sizeof(tag), tag) != 1;
+    }
+    if (err == 0) {
+        err = test_aes_tag_dec(ocipher, key, iv[2], (int)sizeof(iv[2]), aad,
+                               msg, (int)sizeof(msg), enc, tag, dec, 0, 0);
+    }
+
+    /* Switch to decrypt and back with no new key or IV. */
+    if (err == 0) {
+        PRINT_MSG("IV-gen and TLS record after decrypt init");
+        err = EVP_CipherInit_ex(ctx, NULL, NULL, NULL, NULL, 0) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CipherInit_ex(ctx, NULL, NULL, NULL, NULL, 1) != 1;
+    }
+    if ((err == 0) && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+            (int)sizeof(iv[3]), iv[3]) == 1)) {
+        PRINT_BUFFER("IV 3", iv[3], sizeof(iv[3]));
+        for (i = 0; (err == 0) && (i < 3); i++) {
+            err = memcmp(iv[3], iv[i], sizeof(iv[3])) == 0;
+        }
+    }
+    if (err == 0) {
+        memset(rec, 0, sizeof(rec));
+        memcpy(rec + EVP_GCM_TLS_EXPLICIT_IV_LEN, msg, sizeof(msg));
+    }
+    if ((err == 0) && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_TLS1_AAD,
+            EVP_AEAD_TLS1_AAD_LEN, tlsAad) == EVP_GCM_TLS_TAG_LEN) &&
+            (EVP_CipherUpdate(ctx, rec, &outLen, rec, (int)sizeof(rec)) == 1)) {
+        PRINT_BUFFER("Explicit IV", rec, EVP_GCM_TLS_EXPLICIT_IV_LEN);
+        for (i = 0; (err == 0) && (i < 3); i++) {
+            err = memcmp(rec, iv[i] + EVP_GCM_TLS_FIXED_IV_LEN,
+                         EVP_GCM_TLS_EXPLICIT_IV_LEN) == 0;
         }
     }
 
@@ -2651,6 +2977,194 @@ int test_aes_gcm_single_update(void *data)
 #endif /* !WOLFSSL_AESGCM_STREAM */
 
 #endif /* WP_HAVE_AESGCM */
+
+#if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
+static const unsigned char aead_copy_iv[12] = { 1, 2, 3 };
+static const unsigned char aead_copy_aad[] = "aad";
+
+static EVP_CIPHER_CTX *aead_base(EVP_CIPHER *cipher, int enc, int ccm,
+    const unsigned char *key)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+
+    if (ctx != NULL && (EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL,
+            enc) != 1 ||
+            EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL) != 1 ||
+            (ccm && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                NULL) != 1) ||
+            EVP_CipherInit_ex(ctx, NULL, NULL, key, NULL, enc) != 1)) {
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = NULL;
+    }
+    return ctx;
+}
+
+/* pyca/cryptography copies a keyed base context for every operation. */
+static int aead_copy_op(EVP_CIPHER_CTX *base, int copy, int enc, int ccm,
+    int len, const unsigned char *in, unsigned char *out, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = copy ? EVP_CIPHER_CTX_new() : base;
+    int n = 0, fin, err;
+
+    err = ctx == NULL || (copy && EVP_CIPHER_CTX_copy(ctx, base) != 1) ||
+        EVP_CipherInit_ex(ctx, NULL, NULL, NULL, aead_copy_iv, enc) != 1 ||
+        (!enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+            tag) != 1) ||
+        (ccm && EVP_CipherUpdate(ctx, NULL, &n, NULL, len) != 1) ||
+        (len > 0 && (EVP_CipherUpdate(ctx, NULL, &n, aead_copy_aad,
+            sizeof(aead_copy_aad)) != 1 ||
+            EVP_CipherUpdate(ctx, out, &n, in, len) != 1 || n != len)) ||
+        EVP_CipherFinal_ex(ctx, out + n, &fin) != 1 ||
+        (enc && EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag) != 1);
+    if (copy) {
+        EVP_CIPHER_CTX_free(ctx);
+    }
+    return err;
+}
+
+static int aead_copy_after_update(EVP_CIPHER *cipher, EVP_CIPHER *refCipher,
+    int ccm, int prefixLen, int expectCopy)
+{
+    static const unsigned char key[32] = { 4, 5, 6 };
+    unsigned char pt[32] = { 7, 8, 9 };
+    unsigned char ct[32], refCt[32], tag[16], refTag[16];
+    EVP_CIPHER_CTX *ctx[2] = { aead_base(cipher, 1, ccm, key),
+        EVP_CIPHER_CTX_new() };
+    int len = 0, finalLen, i;
+    int err = (ctx[0] == NULL) || (ctx[1] == NULL) ||
+        (EVP_EncryptInit_ex(ctx[0], NULL, NULL, NULL, aead_copy_iv) != 1) ||
+        (ccm && EVP_EncryptUpdate(ctx[0], NULL, &len, NULL, sizeof(pt)) != 1) ||
+        (EVP_EncryptUpdate(ctx[0], NULL, &len, aead_copy_aad,
+            sizeof(aead_copy_aad)) != 1);
+
+    if (!err && (prefixLen != 0)) {
+        err = (EVP_EncryptUpdate(ctx[0], ct, &len, pt, prefixLen) != 1) ||
+            (len != prefixLen);
+    }
+    if (!err) {
+        err = (EVP_CIPHER_CTX_copy(ctx[1], ctx[0]) == 1) != expectCopy;
+        if (!expectCopy) {
+            ERR_clear_error();
+        }
+    }
+    for (i = 0; !err && (i < 1 + expectCopy); i++) {
+        EVP_CIPHER_CTX *ref = aead_base(refCipher, 1, ccm, key);
+
+        /* Each branch finishes with a different payload suffix. */
+        pt[prefixLen] ^= 0x01;
+        err = aead_copy_op(ref, 0, 1, ccm, sizeof(pt), pt, refCt, refTag) ||
+            (EVP_EncryptUpdate(ctx[i], ct + prefixLen, &len, pt + prefixLen,
+                (int)sizeof(pt) - prefixLen) != 1) ||
+            (len != (int)sizeof(pt) - prefixLen) ||
+            (EVP_EncryptFinal_ex(ctx[i], ct + sizeof(ct), &finalLen) != 1) ||
+            (finalLen != 0) ||
+            (EVP_CIPHER_CTX_ctrl(ctx[i], EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) != 1) ||
+            (memcmp(ct, refCt, sizeof(ct)) != 0) ||
+            (memcmp(tag, refTag, sizeof(tag)) != 0);
+        EVP_CIPHER_CTX_free(ref);
+        EVP_CIPHER_CTX_free(ctx[i]);
+        ctx[i] = NULL;
+    }
+    EVP_CIPHER_CTX_free(ctx[0]);
+    EVP_CIPHER_CTX_free(ctx[1]);
+    return err;
+}
+
+#ifdef WP_HAVE_AESGCM
+static int aead_copy_module_iv(EVP_CIPHER *cipher, const unsigned char *key)
+{
+    unsigned char fixedIv[4] = { 1, 2, 3, 4 };
+    unsigned char generatedIv[12];
+    EVP_CIPHER_CTX *base = aead_base(cipher, 1, 0, key);
+    EVP_CIPHER_CTX *copy = EVP_CIPHER_CTX_new();
+    int err = (base == NULL) || (copy == NULL) ||
+        (EVP_CIPHER_CTX_ctrl(base, EVP_CTRL_GCM_SET_IV_FIXED, sizeof(fixedIv),
+            fixedIv) != 1);
+
+    if (!err) {
+        err = EVP_CIPHER_CTX_copy(copy, base) == 1;
+        ERR_clear_error();
+    }
+    if (!err) {
+        err = (EVP_CIPHER_CTX_ctrl(base, EVP_CTRL_GCM_IV_GEN,
+            sizeof(generatedIv), generatedIv) != 1) ||
+            (memcmp(generatedIv, fixedIv, sizeof(fixedIv)) != 0);
+    }
+    EVP_CIPHER_CTX_free(copy);
+    EVP_CIPHER_CTX_free(base);
+    return err;
+}
+#endif /* WP_HAVE_AESGCM */
+
+int test_aes_aead_ctx_copy(void *data)
+{
+    static const char *names[] = {
+#ifdef WP_HAVE_AESGCM
+        "AES-128-GCM", "AES-192-GCM", "AES-256-GCM",
+#endif
+#ifdef WP_HAVE_AESCCM
+        "AES-128-CCM", "AES-192-CCM", "AES-256-CCM",
+#endif
+    };
+    unsigned char key[32] = { 4, 5, 6 }, pt[32] = { 7, 8, 9 };
+    unsigned char ct[2][32], tag[2][16], dec[32];
+    EVP_CIPHER *cipher[2];
+    EVP_CIPHER_CTX *base[2], *ref;
+    int i, j, ccm, len, err = 0;
+
+    (void)data;
+
+    for (i = 0; i < (int)(sizeof(names) / sizeof(*names)) && !err; i++) {
+        PRINT_MSG("%s: copy keyed context", names[i]);
+        ccm = strstr(names[i], "CCM") != NULL;
+        cipher[0] = EVP_CIPHER_fetch(osslLibCtx, names[i], "");
+        cipher[1] = EVP_CIPHER_fetch(wpLibCtx, names[i], "");
+        base[0] = aead_base(cipher[1], 1, ccm, key);
+        base[1] = aead_base(cipher[1], 0, ccm, key);
+        /* Round two copies the bases again; GCM goes straight to Final. */
+        for (j = 0; j < 2 && !err; j++) {
+            len = (ccm || j == 0) ? 32 : 0;
+            /* Default can't copy GCM/CCM before 3.0.13/3.1.5. */
+            ref = aead_base(cipher[0], 1, ccm, key);
+            err = aead_copy_op(ref, 0, 1, ccm, len, pt, ct[0], tag[0]) ||
+                aead_copy_op(base[0], 1, 1, ccm, len, pt, ct[1], tag[1]) ||
+                memcmp(ct[0], ct[1], len) != 0 ||
+                memcmp(tag[0], tag[1], 16) != 0 ||
+                aead_copy_op(base[1], 1, 0, ccm, len, ct[1], dec, tag[1]) ||
+                memcmp(dec, pt, len) != 0;
+            EVP_CIPHER_CTX_free(ref);
+        }
+        if (!err && ccm) {
+            PRINT_MSG("%s: copy after cached AAD", names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 1, 0, 1);
+        }
+#ifdef WP_HAVE_AESGCM
+        if (!err && !ccm) {
+#ifndef WOLFSSL_AESGCM_STREAM
+            PRINT_MSG("%s: copy after cached AAD and after partial payload",
+                names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 0, 0, 1) ||
+                aead_copy_after_update(cipher[1], cipher[0], 0, 16, 1);
+#else
+            PRINT_MSG("%s: reject copy after streaming starts", names[i]);
+            err = aead_copy_after_update(cipher[1], cipher[0], 0, 16, 0);
+#endif
+            if (!err) {
+                PRINT_MSG("%s: reject copy with a module-managed IV", names[i]);
+                err = aead_copy_module_iv(cipher[1], key);
+            }
+        }
+#endif
+        EVP_CIPHER_CTX_free(base[0]);
+        EVP_CIPHER_CTX_free(base[1]);
+        EVP_CIPHER_free(cipher[0]);
+        EVP_CIPHER_free(cipher[1]);
+    }
+    return err;
+}
+
+#endif /* WP_HAVE_AESGCM || WP_HAVE_AESCCM */
 
 /******************************************************************************/
 

@@ -405,6 +405,7 @@ static int wp_mldsa_sign(wp_MlDsaSigCtx* ctx, unsigned char* sig,
 {
     int ok = 1;
     int rc;
+    int locked = 0;
     word32 sigSz;
     /* FIPS 204 permits an empty message; give wolfSSL a valid pointer so a
      * NULL+0 message does not become a backend-dependent NULL deref. */
@@ -460,6 +461,16 @@ static int wp_mldsa_sign(wp_MlDsaSigCtx* ctx, unsigned char* sig,
                 ok = 0;
             }
         }
+        /* The key may be shared by other contexts and threads, and wolfCrypt
+         * updates SHAKE state inside it: hold the key mutex. */
+        if (ok) {
+            if (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1) {
+                ok = 0;
+            }
+            else {
+                locked = 1;
+            }
+        }
         if (ok && ctx->mu) {
             /* External-mu mode: only a seeded signer exists; the message is
              * the 64-byte mu. */
@@ -484,6 +495,9 @@ static int wp_mldsa_sign(wp_MlDsaSigCtx* ctx, unsigned char* sig,
             if (rc != 0) {
                 ok = 0;
             }
+        }
+        if (locked) {
+            wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
         }
         if (ok) {
             *sigLen = outLen;
@@ -535,6 +549,12 @@ static int wp_mldsa_verify(wp_MlDsaSigCtx* ctx, const unsigned char* sig,
         return 0;
     }
 
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates SHAKE state inside it: hold the key mutex. */
+    if (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1) {
+        WOLFPROV_LEAVE(WP_LOG_COMP_PQC, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), 0);
+        return 0;
+    }
     /* Match the sign path: external-mu mode or pure ML-DSA with context. */
     if (ctx->mu) {
         rc = wc_MlDsaKey_VerifyMu(
@@ -546,6 +566,7 @@ static int wp_mldsa_verify(wp_MlDsaSigCtx* ctx, const unsigned char* sig,
             (wc_MlDsaKey*)wp_mldsa_get_key(ctx->mldsa), sig, (word32)sigLen,
             ctx->context, (byte)ctx->contextLen, m, (word32)msgLen, &res);
     }
+    wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
     if ((rc != 0) || (res != 1)) {
         ok = 0;
     }
@@ -721,9 +742,15 @@ static int wp_mldsa_stream_sign_final(wp_MlDsaSigCtx* ctx, unsigned char* sig,
         if (wp_mldsa_fill_rnd(ctx, rnd) != 0) {
             ok = 0;
         }
+        /* The key may be shared by other contexts and threads, and wolfCrypt
+         * updates SHAKE state inside it: hold the key mutex. */
+        if (ok && (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1)) {
+            ok = 0;
+        }
         if (ok) {
             rc = wc_MlDsaKey_SignMuWithSeed(key, sig, &outLen, mu, MLDSA_MU_SZ,
                 rnd);
+            wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
             if (rc != 0) {
                 ok = 0;
             }
@@ -753,10 +780,16 @@ static int wp_mldsa_stream_verify_final(wp_MlDsaSigCtx* ctx,
     if (ok && (wc_Shake256_Final(&ctx->muShake, mu, MLDSA_MU_SZ) != 0)) {
         ok = 0;
     }
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates SHAKE state inside it: hold the key mutex. */
+    if (ok && (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1)) {
+        ok = 0;
+    }
     if (ok) {
         int rc = wc_MlDsaKey_VerifyMu(
             (wc_MlDsaKey*)wp_mldsa_get_key(ctx->mldsa), sig, (word32)sigLen,
             mu, MLDSA_MU_SZ, &res);
+        wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
         if ((rc != 0) || (res != 1)) {
             ok = 0;
         }
@@ -859,23 +892,26 @@ static int wp_mldsa_sign_prehash(wp_MlDsaSigCtx* ctx, unsigned char* sig,
         int useSeed = (ctx->testEntropyLen == WP_MLDSA_RND_SZ) ||
             ctx->deterministic;
 
-        if (useSeed) {
-            if (wp_mldsa_fill_rnd(ctx, rnd) != 0) {
-                ok = 0;
-            }
-            if (ok) {
+        if (useSeed && (wp_mldsa_fill_rnd(ctx, rnd) != 0)) {
+            ok = 0;
+        }
+        /* The key may be shared by other contexts and threads, and wolfCrypt
+         * updates SHAKE state inside it: hold the key mutex. */
+        if (ok && (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1)) {
+            ok = 0;
+        }
+        if (ok) {
+            if (useSeed) {
                 rc = wc_MlDsaKey_SignCtxHashWithSeed(key, ctx->context,
                     (byte)ctx->contextLen, sig, &outLen, digest,
                     (word32)digestLen, (int)ctx->hashType, rnd);
-                if (rc != 0) {
-                    ok = 0;
-                }
             }
-        }
-        else {
-            rc = wc_MlDsaKey_SignCtxHash(key, ctx->context,
-                (byte)ctx->contextLen, sig, &outLen, digest,
-                (word32)digestLen, (int)ctx->hashType, &ctx->rng);
+            else {
+                rc = wc_MlDsaKey_SignCtxHash(key, ctx->context,
+                    (byte)ctx->contextLen, sig, &outLen, digest,
+                    (word32)digestLen, (int)ctx->hashType, &ctx->rng);
+            }
+            wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
             if (rc != 0) {
                 ok = 0;
             }
@@ -907,11 +943,17 @@ static int wp_mldsa_verify_prehash(wp_MlDsaSigCtx* ctx,
     if (ok && (wc_HashFinal(&ctx->hashObj, ctx->hashType, digest) != 0)) {
         ok = 0;
     }
+    /* The key may be shared by other contexts and threads, and wolfCrypt
+     * updates SHAKE state inside it: hold the key mutex. */
+    if (ok && (wp_lock(wp_mldsa_get_mutex(ctx->mldsa)) != 1)) {
+        ok = 0;
+    }
     if (ok) {
         int rc = wc_MlDsaKey_VerifyCtxHash(
             (wc_MlDsaKey*)wp_mldsa_get_key(ctx->mldsa), sig, (word32)sigLen,
             ctx->context, (byte)ctx->contextLen, digest, (word32)digestLen,
             (int)ctx->hashType, &res);
+        wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
         if ((rc != 0) || (res != 1)) {
             ok = 0;
         }

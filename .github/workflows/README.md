@@ -71,10 +71,21 @@ merge. Dispatch this workflow once to seed ghcr.
 
 ### Running a nightly job on a PR (label toggles)
 
-`pr-osp-select.yml` lets you pull any nightly job into a PR on demand —
-to fix or validate it before it has to wait for the next nightly. You
-toggle jobs with **labels**, not code edits; `nightly-osp.yml` and the
-per-app workflows stay untouched.
+The `pr-osp-select-*.yml` workflows let you pull any nightly job into a
+PR on demand — to fix or validate it before it has to wait for the next
+nightly. You toggle jobs with **labels**, not code edits;
+`nightly-osp.yml` and the per-app workflows stay untouched.
+
+GitHub limits one workflow file to 50 referenced workflows, nested calls
+included, so the jobs are split across three files by their section in
+[What runs in the nightly fan-out](#what-runs-in-the-nightly-fan-out).
+Every label triggers all three files.
+
+| File | Sections |
+|------|----------|
+| `pr-osp-select-network.yml` | Networking, VPN, file transfer; Web, messaging, libraries; Wireless |
+| `pr-osp-select-auth-crypto.yml` | Auth, identity, PKI, smart cards; TPM, disk crypto, hashing |
+| `pr-osp-select-validation.yml` | Internal validations + sweeps, and every job outside those tables (`multi-compiler`, `musl`, `perf`, `libacvp-pqc`) |
 
 | Label | Effect |
 |-------|--------|
@@ -96,13 +107,15 @@ drop the labels — nothing to revert in the tree.
 Off-PR equivalent (runs against a branch, no labels):
 
 ```bash
-gh workflow run pr-osp-select.yml --ref <branch> -f jobs="hostap curl"
-gh workflow run pr-osp-select.yml --ref <branch> -f jobs="all"
+gh workflow run pr-osp-select-network.yml --ref <branch> -f jobs="hostap curl"
+for f in network auth-crypto validation; do
+  gh workflow run pr-osp-select-$f.yml --ref <branch> -f jobs="all"
+done
 ```
 
 > Adding a brand-new OSP workflow? Append a matching label block to
-> `pr-osp-select.yml` (same `needs: select` + `if:` pattern) so it's
-> reachable via `ci:<name>`.
+> the `pr-osp-select-*.yml` file for its README section (same
+> `needs: select` + `if:` pattern) so it's reachable via `ci:<name>`.
 
 ### What runs in the nightly fan-out
 
@@ -144,7 +157,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 | `pam-pkcs11.yml` | PAM PKCS#11 module | smartcard login via PKCS#11 token + wolfprov-backed verify |
 | `opensc.yml` | OpenSC smartcard middleware | PKCS#15 / pkcs11-tool cert + key ops |
 | `sscep.yml` | SCEP enrollment client | CSR signing + SCEP message envelope decrypt/encrypt |
-| `git-ssh-dr.yml` | git over SSH (wolfSSL custom) | ed25519/RSA host key + signing path through OpenSSH stack |
+| `git-ssh-dr.yml` | git over SSH to a local sshd (wolfSSL custom) | RNG, SHA-2 and AES in Debian's OpenSSH: `aes-ctr` (RSA, DH group14, aes128-ctr, hmac-sha2-256) and `aes-gcm` (ECDSA P-521, ECDH P-256, aes256-gcm) suites |
 | `libfido2.yml` | FIDO2 / WebAuthn | CTAP2 ECDSA signatures, HMAC-secret extension |
 
 #### TPM, disk crypto, hashing
@@ -170,6 +183,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 | `xmlsec.yml` | xmlsec | XML-DSig + XML-Enc (RSA-SHA256, AES-128/256-GCM) |
 | `libeac3.yml` | OpenEAC (eID auth) | ePassport BAC/PACE + EAC3 chip auth |
 | `librelp.yml` | rsyslog RELP transport | TLS session resumption (the recent FIPS 5.9.1 regression site) |
+| `mosquitto.yml` | Eclipse Mosquitto MQTT broker + client lib | broker TLS + TLS-PSK tests (certificate auth, CRL, PSK publish and bridge) |
 | `net-snmp.yml` | Net-SNMP | SNMPv3 USM (HMAC-SHA + AES priv) |
 | `qt5network5.yml` | Qt5 Network (QSslSocket) | Qt's TLS path through the wolfprov-backed libssl |
 | `systemd.yml` | systemd | journald-remote TLS, systemd-timesyncd NTS |
@@ -252,14 +266,14 @@ wolfProvider and the test is dead weight.
 
 | Job | Flags | What it catches |
 |-----|-------|-----------------|
-| `sanitizers` (ASan + UBSan) | `-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all` | use-after-free, double-free, out-of-bounds read/write, signed overflow, misaligned access, NULL deref, etc. |
+| `sanitizers` (ASan + UBSan) | `-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all` | use-after-free, double-free, out-of-bounds read/write, signed overflow, misaligned access, NULL deref, etc.; leaks in `make test` (LeakSanitizer). |
 | `tsan` (Thread Sanitizer) | `-fsanitize=thread` | data races + lock-ordering violations in the multi-threaded unit tests in `test/unit.c` (`pthread_create` fan-out). |
 
 ASan and TSan can't coexist in one binary, so they're separate jobs
-with separate caches. Both use `LD_PRELOAD=libasan.so` / `libtsan.so`
-for the unit-test run because wolfProvider is loaded via `dlopen()`
-from OpenSSL and the runtime needs the sanitizer interceptors live
-before any provider code runs. `ASAN_OPTIONS=detect_odr_violation=0`
+with separate caches. The unit-test binaries link the sanitizer
+runtime. The ASan job preloads `libasan.so` only for `scripts/env-setup`
+and the cmd-tests, and runs `make test` with `detect_leaks=1`.
+`ASAN_OPTIONS=detect_odr_violation=0`
 is set to suppress a known false positive from the provider's static
 ASN.1 table being linked into both `libwolfprov.so` and the test
 binary.
@@ -270,7 +284,7 @@ binary.
 |-----|------|-------|
 | `cppcheck` | `cppcheck --enable=all` on `src/` | Fails on any `error:` line, or on a file cppcheck could not analyse (`noValidConfiguration`). Warnings are reported but don't fail. |
 | `scan-build` | `clang --analyze` via `scan-build` | Currently fails only if bug count > 50 (rolling baseline). HTML report uploaded as artifact. |
-| `infer` | Facebook Infer | Currently fails only if issue count > 100. CSV + text report uploaded. |
+| `infer` | Facebook Infer | Fails if infer does not analyse every `src/*.c` file, or finds more than 100 issues (`infer-out/report.json`). `infer-out/` and the run log uploaded. |
 
 The scan-build and infer thresholds are baseline-based, not strict —
 they let pre-existing issues slide but flag obvious regressions.
@@ -340,7 +354,7 @@ FIPS CAST code is compiled out of non-FIPS builds, so only the FIPS row
 exercises the DH-derive CAST that originally regressed.
 
 It runs nightly on its own cron, and can be pulled into a PR on demand by
-adding the `ci:perf` label (via `pr-osp-select.yml`, same as the OSP jobs).
+adding the `ci:perf` label (via `pr-osp-select-validation.yml`, same as the OSP jobs).
 
 Run it locally:
 
