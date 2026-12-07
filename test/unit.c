@@ -414,6 +414,8 @@ TEST_CASE test_case[] = {
 #ifndef WOLFPROV_QUICKTEST
     TEST_DECL(test_dh_get_params, NULL),
 #endif
+#elif defined(HAVE_FIPS)
+    TEST_DECL(test_dh_disabled, NULL),
 #endif /* WP_HAVE_DH */
 #ifdef WP_HAVE_RSA
     TEST_DECL(test_rsa_sign_sha1, NULL),

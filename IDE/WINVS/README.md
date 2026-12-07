@@ -145,6 +145,13 @@ the `#endif` closing `_WIN_USER_SETTINGS_H_`:
 
     #include "user_settings-fips.h"
 
+The overlay disables finite-field DH for FIPS v7 and FIPS Ready because DH
+is outside the v7 module boundary. The commercial v5 and v6 configurations
+keep DH enabled.
+
+Follow the bundle's `IDE\WIN10\README.txt` to keep the FIPS version settings
+consistent across the DLL, assembler, and test project.
+
 Build the FIPS DLL and the test app that reports its hash. Both are pinned to
 `v110`, so retarget on the command line, and name the `.vcxproj` files rather
 than `wolfssl-fips.sln`, which MSBuild 17 cannot load (`MSB4025`).

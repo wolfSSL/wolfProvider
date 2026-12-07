@@ -37,6 +37,15 @@ jobs:
           fetch-depth: 1
       - name: Run network-free resolver tests
         run: ./scripts/test-fetch-fips-ready.sh
+      - name: Check Windows FIPS overlay settings
+        run: |
+          probe=IDE/WINVS/test-user-settings-fips.c
+          cc -fsyntax-only -D_M_X64 -DHAVE_FIPS_VERSION=5 "$probe"
+          cc -fsyntax-only -D_M_X64 -DHAVE_FIPS_VERSION=6 "$probe"
+          cc -fsyntax-only -D_M_X64 -DHAVE_FIPS_VERSION=7 -DWP_TEST_NO_DH "$probe"
+          # Older Ready headers set v5 before wolfCrypt selects v7.
+          cc -fsyntax-only -D_M_X64 -DHAVE_FIPS_VERSION=5 -DWOLFSSL_FIPS_READY -DWP_TEST_NO_DH "$probe"
+          cc -fsyntax-only -D_M_ARM64 -DWOLFSSL_FIPS_READY -DWP_TEST_NO_DH "$probe"
 
   discover_versions:
     needs: test_fetch_script

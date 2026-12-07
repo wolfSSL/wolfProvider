@@ -42,21 +42,27 @@
 /* wolfProvider hardcodes the old OID values. */
 #define WOLFSSL_OLD_OID_SUM
 
-/* Match --enable-dh. wolfCrypt requires an explicit opt-in for FIPS v7+. */
-#undef NO_DH
-#ifndef HAVE_DH
-    #define HAVE_DH
-#endif
-#define WOLFSSL_DH_EXTRA
-/* A FIPS Ready build can select v7 after reading user_settings.h. */
-#if defined(WOLFSSL_FIPS_READY) || \
+/* Finite-field DH is outside the v7 module boundary. Ready bundles may
+ * select v7 after reading user_settings.h even if the header says v5. */
+#if defined(WOLFSSL_FIPS_READY) || defined(WOLFSSL_FIPS_DEV) || \
     (defined(HAVE_FIPS_VERSION) && (HAVE_FIPS_VERSION >= 7))
+    #undef HAVE_DH
+    #ifndef NO_DH
+        #define NO_DH
+    #endif
+    #undef WOLFSSL_DH_EXTRA
     #undef WC_DH_INITIAL_RUNTIME_ENABLEMENT
-    #define WC_DH_INITIAL_RUNTIME_ENABLEMENT 1
+#else
+    #undef NO_DH
+    #ifndef HAVE_DH
+        #define HAVE_DH
+    #endif
+    #define WOLFSSL_DH_EXTRA
 #endif
 
-/* Required for RSA_PSS_SALTLEN_MAX. */
+/* Support maximum-length salts and automatic salt discovery on verification. */
 #define WOLFSSL_PSS_LONG_SALT
+#define WOLFSSL_PSS_SALT_LEN_DISCOVER
 
 /* Match the FIPS SP math build's sp_int layout after clearing OPENSSL_EXTRA. */
 #define WOLFSSL_SP_INT_NEGATIVE
