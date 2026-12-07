@@ -155,11 +155,13 @@ static const OSSL_PARAM wp_param_group_list[][11] = {
 #endif
     WP_TLS_GROUP_ENTRY_X25519("x25519"         , "X25519"         , 8 ),
     WP_TLS_GROUP_ENTRY_X448(  "x448"           , "X448"           , 9 ),
+#ifdef WP_HAVE_DH
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe2048"      , "ffdhe2048"      , 10),
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe3072"      , "ffdhe3072"      , 11),
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe4096"      , "ffdhe4096"      , 12),
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe6144"      , "ffdhe6144"      , 13),
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe8192"      , "ffdhe8192"      , 14),
+#endif
 #ifdef WP_HAVE_MLKEM
     WP_TLS_GROUP_ENTRY_MLKEM( "MLKEM512"       , 15, "ML-KEM-512" ),
     WP_TLS_GROUP_ENTRY_MLKEM( "MLKEM768"       , 16, "ML-KEM-768" ),

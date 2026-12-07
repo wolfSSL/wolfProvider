@@ -688,6 +688,14 @@ static int test_rsa_sign_verify_pad(int padMode, const EVP_MD *md,
         err = test_digest_verify(pkey, wpLibCtx, buf, bufLen, md_name, mgf1Md,
             rsaSig, rsaSigLen, padMode, saltlen);
     }
+#ifdef WOLFSSL_PSS_SALT_LEN_DISCOVER
+    if ((err == 0) && (padMode == RSA_PKCS1_PSS_PADDING) &&
+        (saltlen == RSA_PSS_SALTLEN_DIGEST)) {
+        PRINT_MSG("Verify OpenSSL digest-length salt with wolfprovider auto");
+        err = test_digest_verify(pkey, wpLibCtx, buf, bufLen, md_name, mgf1Md,
+            rsaSig, rsaSigLen, padMode, RSA_PSS_SALTLEN_AUTO);
+    }
+#endif
     if ((err == 0) && (padMode != RSA_NO_PADDING)) {
         PRINT_MSG("Verify bad signature with wolfprovider");
         rsaSig[1] ^= 0x80;

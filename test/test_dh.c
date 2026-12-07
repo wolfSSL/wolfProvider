@@ -22,6 +22,7 @@
 #include <openssl/params.h>
 #include <openssl/core_names.h>
 #include <openssl/decoder.h>
+#include <openssl/err.h>
 #include <openssl/param_build.h>
 #include <wolfprovider/internal.h>
 
@@ -2592,6 +2593,51 @@ int test_dh_encoder_import_object(void *data)
         err = test_encoder_import_object_rejected("DH", pkey);
     }
     EVP_PKEY_free(pkey);
+
+    return err;
+}
+
+#elif defined(HAVE_FIPS)
+
+static int test_no_ffdhe_group(const OSSL_PARAM params[], void *arg)
+{
+    const OSSL_PARAM *p;
+    const char *name = NULL;
+
+    (void)arg;
+
+    p = OSSL_PARAM_locate_const(params, OSSL_CAPABILITY_TLS_GROUP_NAME);
+    if ((p != NULL) && OSSL_PARAM_get_utf8_string_ptr(p, &name) &&
+        (name != NULL) && (strncmp(name, "ffdhe", 5) == 0)) {
+        PRINT_ERR_MSG("FFDHE group advertised with DH disabled");
+        return 0;
+    }
+
+    return 1;
+}
+
+int test_dh_disabled(void *data)
+{
+    const char *propq = "provider=wolfprov,fips=yes";
+    EVP_KEYMGMT *dh = EVP_KEYMGMT_fetch(wpLibCtx, "DH", propq);
+    EVP_KEYMGMT *dhx = EVP_KEYMGMT_fetch(wpLibCtx, "DHX", propq);
+    EVP_KEYEXCH *exch = EVP_KEYEXCH_fetch(wpLibCtx, "DH", propq);
+    int err = (dh != NULL) || (dhx != NULL) || (exch != NULL);
+
+    (void)data;
+
+    if (err != 0) {
+        PRINT_ERR_MSG("DH implementation registered with DH disabled");
+    }
+    EVP_KEYMGMT_free(dh);
+    EVP_KEYMGMT_free(dhx);
+    EVP_KEYEXCH_free(exch);
+    ERR_clear_error();
+
+    if (err == 0) {
+        err = (wpProv == NULL) || (OSSL_PROVIDER_get_capabilities(wpProv,
+            "TLS-GROUP", test_no_ffdhe_group, NULL) != 1);
+    }
 
     return err;
 }
