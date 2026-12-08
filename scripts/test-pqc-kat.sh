@@ -15,7 +15,8 @@
 # GNU General Public License for more details.
 #
 # You should have received a copy of the GNU General Public License
-# along with wolfProvider. If not, see <http://www.gnu.org/licenses/>.
+# along with this program; if not, write to the Free Software
+# Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1335, USA
 
 # Run OpenSSL's ML-KEM, ML-DSA, SLH-DSA, and LMS EVP KAT vectors through
 # wolfProvider using OpenSSL's evp_test harness.
