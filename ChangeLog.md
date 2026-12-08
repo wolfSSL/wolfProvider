@@ -1,3 +1,58 @@
+# wolfProvider version 1.3.0 (December 8, 2026)
+
+Release 1.3.0 has been developed according to wolfSSL's development and QA
+process and successfully passed the quality criteria.
+
+PR stands for Pull Request, and PR <NUMBER> references a GitHub pull request
+number where the code change was added.
+
+## New Feature Additions
+* Add SLH-DSA (FIPS 205) support for all 12 parameter sets via `--enable-pqc`
+  or `--enable-slhdsa` (PR 455).
+* Add LMS verification via `--enable-lms` in non-FIPS builds with OpenSSL
+  3.6 or later (PR 459).
+* Add AES-XTS with wolfSSL 5.6.6 or later in non-FIPS and FIPS v6+ builds
+  (PR 510).
+* Add SHAKE-128 and align SHAKE output handling with OpenSSL (PR 520).
+* Add the opt-in `wolfprov-gcm-single-update` mode for non-streaming AES-GCM
+  (PR 529).
+
+## Enhancements and Optimizations
+* Add Windows FIPS build settings and enable DH in scripted FIPS builds
+  (PR 468, PR 496).
+* Require OpenSSL 3.0.8 or later in Debian packages (PR 449).
+* Use wolfCrypt's AES-GCM IV counter for FIPS v7 compatibility (PR 531).
+* Keep MD5, MD5-SHA1, and 3DES metadata available in FIPS builds and block
+  their use and legacy encrypted-key imports by default (PR 527).
+* Enforce minimum HashML-DSA pre-hash strength by default (PR 525).
+
+## Bug Fixes
+* Require IVs for AES-GCM and AES-CCM, prevent CCM nonce reuse, and fix context
+  copying and finalization (PR 442, PR 482, PR 488, PR 518).
+* Fix AES-CTS compatibility with OpenSSL and TLS CBC record handling
+  (PR 476, PR 491, PR 500).
+* Fix CMAC and GMAC context reinitialization (PR 473, PR 474).
+* Tighten DH and EC public key validation and reject undersized DH groups
+  and unsupported generation options (PR 460, PR 461, PR 462, PR 467, PR 486).
+* Fix CMS interoperability with EC certificates and reject DH X9.42 KDF
+  requests (PR 521).
+* Fix EC curve order reporting, raw ECDSA digest checks, and a FIPS self-test
+  race (PR 524, PR 533).
+* Fix concurrent operations on shared RSA, EdDSA, ML-DSA, and ML-KEM keys
+  (PR 478, PR 487, PR 535).
+* Fix hybrid ML-KEM key duplication and cross-provider TLS 1.3 key exchange
+  (PR 472, PR 513).
+* Fix Ed25519 signing of messages longer than 64 bytes and EdDSA signing in
+  the OpenSSL CLI and CMS (PR 492, PR 515).
+* Fix RSA-PSS parameters, short raw PKCS#1 v1.5 signature verification, and
+  RSA verify-recover (PR 471, PR 483, PR 514, PR 517).
+* Fix cross-provider key encoding, short writes, and FIPS private-key DER
+  output (PR 475, PR 481, PR 531).
+* Fix DRBG seeding races and honor `NO_DEV_URANDOM` in SEED-SRC
+  (PR 454, PR 537).
+* Fix provider teardown leaks and replace-default startup failures during
+  concurrent loads and on musl (PR 445, PR 516, PR 519, PR 530).
+
 # wolfProvider version 1.2.2 (August 27, 2026)
 
 Release 1.2.2 has been developed according to wolfSSL's development and QA

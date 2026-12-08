@@ -27,8 +27,8 @@
 extern "C" {
 #endif
 
-#define LIBWOLFPROV_VERSION_STRING "1.2.2"
-#define LIBWOLFPROV_VERSION_HEX 0x01002002
+#define LIBWOLFPROV_VERSION_STRING "1.3.0"
+#define LIBWOLFPROV_VERSION_HEX 0x01003000
 
 #ifdef __cplusplus
 }
