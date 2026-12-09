@@ -193,8 +193,9 @@ if [ "$WOLFPROV_FORCE_FAIL" = "WOLFPROV_FORCE_FAIL=1" ]; then
     # ----- NET-SNMP -----
     elif [ "$TEST_SUITE" = "net-snmp" ]; then
         if [ -f "net-snmp-test.log" ]; then
-            # Check if we have exactly 29 failed tests and a FAIL result
-            if grep -q "We failed these 29 tests:" net-snmp-test.log && grep -q "Result: FAIL" net-snmp-test.log; then
+            # The failed test count depends on the net-snmp version and build
+            NET_SNMP_EXPECTED_FAILS="${NET_SNMP_EXPECTED_FAILS:-29}"
+            if grep -q "We failed these $NET_SNMP_EXPECTED_FAILS tests:" net-snmp-test.log && grep -q "Result: FAIL" net-snmp-test.log; then
                 echo "PASS: net-snmp tests failed as expected with force fail enabled"
                 exit 0
             else

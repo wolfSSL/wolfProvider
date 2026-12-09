@@ -51,11 +51,10 @@ jobs:
       - name: Prepare artifact name
         id: prepare_artifact_name
         run: |
-          if [ "${{ inputs.fips_ref }}" = "FIPS" ]; then
-            FIPS_STR="fips"
-          else
-            FIPS_STR="nonfips"
-          fi
+          case "${{ inputs.fips_ref }}" in
+            FIPS*) FIPS_STR="fips" ;;
+            *)     FIPS_STR="nonfips" ;;
+          esac
           if [ "${{ inputs.replace_default }}" = "true" ]; then
             CONFIG_STR="replace-default"
           else
@@ -166,7 +165,17 @@ jobs:
             *)              WOLFSSL_TAG_SUFFIX="" ;;
           esac
 
-          if [ "${{ inputs.fips_ref }}" = "FIPS" ]; then
+          # FIPS-v7 is one fixed package set: wolfSSL FIPS Ready (wolfCrypt
+          # FIPS v7) with OpenSSL 3.5.5 replace-default.
+          OPENSSL_TAG_PREFIX="openssl"
+          if [ "${{ inputs.fips_ref }}" = "FIPS-v7" ]; then
+            if [ "${{ inputs.replace_default }}" != "true" ]; then
+              echo "ERROR: FIPS-v7 packages only exist for replace_default"
+              exit 1
+            fi
+            WOLFSSL_TAG="ghcr.io/wolfssl/wolfprovider/debs:fips-v7"
+            OPENSSL_TAG_PREFIX="openssl-3.5.5"
+          elif [ "${{ inputs.fips_ref }}" = "FIPS" ]; then
             WOLFSSL_TAG=$(pick_wolfssl_tag "ghcr.io/wolfssl/wolfprovider/debs:fips" "${WOLFSSL_TAG_SUFFIX}")
           else
             WOLFSSL_TAG=$(pick_wolfssl_tag "ghcr.io/wolfssl/wolfprovider/debs:nonfips" "${WOLFSSL_TAG_SUFFIX}")
@@ -177,11 +186,11 @@ jobs:
           # Pull OpenSSL packages based on replace_default setting
           if [ "${{ inputs.replace_default }}" = "true" ]; then
             echo "Pulling OpenSSL replace-default packages..."
-            oras_pull_with_retry ghcr.io/wolfssl/wolfprovider/debs:openssl-replace-default \
+            oras_pull_with_retry "ghcr.io/wolfssl/wolfprovider/debs:${OPENSSL_TAG_PREFIX}-replace-default" \
               ${{ env.OPENSSL_PACKAGES_PATH }}
           else
             echo "Pulling OpenSSL default packages..."
-            oras_pull_with_retry ghcr.io/wolfssl/wolfprovider/debs:openssl-default \
+            oras_pull_with_retry "ghcr.io/wolfssl/wolfprovider/debs:${OPENSSL_TAG_PREFIX}-default" \
               ${{ env.OPENSSL_PACKAGES_PATH }}
           fi
 
@@ -319,7 +328,7 @@ jobs:
       - name: Install wolfProvider
         if: steps.check_artifact.outcome != 'success' && inputs.build_type == 'debian'
         run: |
-          $GITHUB_WORKSPACE/debian/install-wolfprov.sh ${{ inputs.fips_ref == 'FIPS' && '--fips' || '' }} ${{ env.WOLFPROV_PACKAGES_PATH }}
+          $GITHUB_WORKSPACE/debian/install-wolfprov.sh ${{ startsWith(inputs.fips_ref, 'FIPS') && '--fips' || '' }} ${{ env.WOLFPROV_PACKAGES_PATH }}
 
       - name: Setup packages directory
         if: steps.check_artifact.outcome != 'success' && inputs.build_type == 'debian'
