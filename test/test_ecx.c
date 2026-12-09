@@ -1644,6 +1644,68 @@ int test_ecx_shared_key_first_use(void *data)
 #endif /* WP_HAVE_ECX_SHARED_KEY_TEST */
 }
 
+static int wp_ecx_verify_priv_only(int type, const unsigned char* der,
+    size_t derLen, const char* algName)
+{
+    int err = 0;
+    EVP_PKEY* signer = NULL;
+    EVP_PKEY* key = NULL;
+    const unsigned char* sp = der;
+    const unsigned char* p = der;
+    unsigned char msg[] = "ECX verify with a private-only key";
+    unsigned char sig[WP_ECX_SIG_SIZE_MAX];
+    size_t sigLen = sizeof(sig);
+
+    PRINT_MSG("Verify as the first use of a private-only key (%s)", algName);
+
+    signer = d2i_PrivateKey_ex(type, NULL, &sp, (long)derLen, osslLibCtx,
+        NULL);
+    key = d2i_PrivateKey_ex(type, NULL, &p, (long)derLen, wpLibCtx, NULL);
+    if ((signer == NULL) || (key == NULL)) {
+        PRINT_ERR_MSG("Failed to load %s private-only key", algName);
+        err = 1;
+    }
+    if (err == 0) {
+        err = test_digest_sign(signer, osslLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, &sigLen, 0, 0);
+    }
+    if (err == 0) {
+        err = test_digest_verify(key, wpLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, sigLen, 0, 0);
+    }
+    if (err == 0) {
+        sig[1] ^= 0x80;
+        err = test_digest_verify(key, wpLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, sigLen, 0, 0) != 1;
+    }
+
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(signer);
+    return err;
+}
+
+/* A seed-only PKCS#8 key has no public half until it is derived. */
+int test_ecx_verify_priv_only(void *data)
+{
+    int err = 0;
+
+    (void)data;
+
+#ifdef WP_HAVE_ED25519
+    if (wp_ecx_verify_priv_only(EVP_PKEY_ED25519, ed25519_key_der,
+            sizeof(ed25519_key_der), "ED25519") != 0) {
+        err = 1;
+    }
+#endif
+#ifdef WP_HAVE_ED448
+    if (wp_ecx_verify_priv_only(EVP_PKEY_ED448, ed448_key_der,
+            sizeof(ed448_key_der), "ED448") != 0) {
+        err = 1;
+    }
+#endif
+    return err;
+}
+
 #endif /* defined(WP_HAVE_ED25519) || defined(WP_HAVE_ED448) */
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_X448)
