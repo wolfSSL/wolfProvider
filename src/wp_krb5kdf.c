@@ -28,6 +28,8 @@
 #include <wolfprovider/alg_funcs.h>
 #include <wolfprovider/internal.h>
 
+#ifdef WP_HAVE_KRB5KDF
+
 /** Base set of parameters settable against context for KRB5KDF. */
 #define WP_KRB5KDF_BASE_SETTABLES                                          \
     OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_PROPERTIES, NULL, 0),           \
@@ -551,3 +553,5 @@ const OSSL_DISPATCH wp_kdf_krb5kdf_functions[] = {
     { OSSL_FUNC_KDF_GET_CTX_PARAMS, (DFUNC)wp_kdf_krb5kdf_get_ctx_params },
     { 0, NULL }
 };
+
+#endif /* WP_HAVE_KRB5KDF */

@@ -186,6 +186,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_fips_legacy_kdfs, NULL),
     TEST_DECL(test_fips_legacy_key_decrypt, NULL),
 #endif
+#ifdef WP_FIPS_MODULE_ONLY
+    TEST_DECL(test_fips_module_only, NULL),
+#endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
 #ifdef WP_HAVE_SHA1
