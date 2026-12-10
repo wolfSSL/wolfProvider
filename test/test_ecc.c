@@ -2019,6 +2019,13 @@ static int test_pkey_verify_ecc_md(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx,
     return err;
 }
 
+/* FIPS 186-5 modules refuse to sign a SHA-1 sized input. */
+#ifdef WC_FIPS_186_5_PLUS
+    #define TEST_ECDSA_HASH_LEN  32
+#else
+    #define TEST_ECDSA_HASH_LEN  20
+#endif
+
 #ifdef WP_HAVE_EC_P192
 int test_ecdsa_p192_pkey(void *data)
 {
@@ -2027,7 +2034,7 @@ int test_ecdsa_p192_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[64];
     size_t ecdsaSigLen;
-    unsigned char buf[20];
+    unsigned char buf[TEST_ECDSA_HASH_LEN];
     const unsigned char *p = ecc_key_der_192;
 
     (void)data;
@@ -2043,6 +2050,20 @@ int test_ecdsa_p192_pkey(void *data)
         err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, sizeof(buf), ecdsaSig,
                                  &ecdsaSigLen);
     }
+#ifdef WC_FIPS_186_5_PLUS
+    if (err == 0) {
+        PRINT_MSG("Verify with OpenSSL");
+        err = test_pkey_verify_ecc(pkey, osslLibCtx, buf, sizeof(buf), ecdsaSig,
+                                   ecdsaSigLen);
+    }
+    if (err == 0) {
+        PRINT_MSG("Verify with wolfprovider, refused by FIPS 186-5 modules");
+        res = test_pkey_verify_ecc(pkey, wpLibCtx, buf, sizeof(buf), ecdsaSig,
+                                   ecdsaSigLen);
+        if (res != 1)
+            err = 1;
+    }
+#else
     if (err == 0) {
         PRINT_MSG("Verify with wolfprovider");
         err = test_pkey_verify_ecc(pkey, wpLibCtx, buf, sizeof(buf), ecdsaSig,
@@ -2056,6 +2077,7 @@ int test_ecdsa_p192_pkey(void *data)
         if (res != 1)
             err = 1;
     }
+#endif /* WC_FIPS_186_5_PLUS */
     if (err == 0) {
         PRINT_MSG("Sign with wolfprovider");
         ecdsaSigLen = sizeof(ecdsaSig);
@@ -2094,7 +2116,7 @@ int test_ecdsa_p224_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[64];
     size_t ecdsaSigLen;
-    unsigned char buf[20];
+    unsigned char buf[TEST_ECDSA_HASH_LEN];
     const unsigned char *p = ecc_key_der_224;
 
     (void)data;
@@ -2149,7 +2171,7 @@ int test_ecdsa_p256_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[80];
     size_t ecdsaSigLen;
-    unsigned char buf[20];
+    unsigned char buf[TEST_ECDSA_HASH_LEN];
     const unsigned char *p = ecc_key_der_256;
 
     (void)data;
@@ -2350,7 +2372,7 @@ int test_ecdsa_p384_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[120];
     size_t ecdsaSigLen;
-    unsigned char buf[20];
+    unsigned char buf[TEST_ECDSA_HASH_LEN];
     const unsigned char *p = ecc_key_der_384;
 
     (void)data;
@@ -2405,7 +2427,7 @@ int test_ecdsa_p521_pkey(void *data)
     EVP_PKEY *pkey = NULL;
     unsigned char ecdsaSig[163];
     size_t ecdsaSigLen;
-    unsigned char buf[20];
+    unsigned char buf[TEST_ECDSA_HASH_LEN];
     const unsigned char *p = ecc_key_der_521;
 
     (void)data;
@@ -2481,6 +2503,20 @@ int test_ecdsa_p192(void *data)
         err = test_digest_sign(pkey, osslLibCtx, buf, sizeof(buf), md, NULL,
                               ecdsaSig, &ecdsaSigLen, 0, 0);
     }
+#ifdef WC_FIPS_186_5_PLUS
+    if (err == 0) {
+        PRINT_MSG("Verify with OpenSSL");
+        err = test_digest_verify(pkey, osslLibCtx, buf, sizeof(buf), md, NULL,
+                                ecdsaSig, ecdsaSigLen, 0, 0);
+    }
+    if (err == 0) {
+        PRINT_MSG("Verify with wolfprovider, refused by FIPS 186-5 modules");
+        res = test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), md, NULL,
+                                ecdsaSig, ecdsaSigLen, 0, 0);
+        if (res != 1)
+            err = 1;
+    }
+#else
     if (err == 0) {
         PRINT_MSG("Verify with wolfprovider");
         err = test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), md, NULL,
@@ -2494,6 +2530,7 @@ int test_ecdsa_p192(void *data)
         if (res != 1)
             err = 1;
     }
+#endif /* WC_FIPS_186_5_PLUS */
 
     if (err == 0) {
         PRINT_MSG("Sign with wolfprovider");
