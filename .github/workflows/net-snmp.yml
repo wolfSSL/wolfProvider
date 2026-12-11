@@ -136,6 +136,11 @@ jobs:
           export ${{ matrix.force_fail }}
 
           autoconf --version | grep -P '2\.\d\d' -o > dist/autoconf-version
+          # The osp FIPS patch drops the MD5 and DES tests
+          case "${{ matrix.fips_ref }}" in
+            FIPS)     export NET_SNMP_EXPECTED_FAILS=19 ;;
+            non-FIPS) export NET_SNMP_EXPECTED_FAILS=26 ;;
+          esac
           make -j test TESTOPTS="-e agentxperl" 2>&1 | tee net-snmp-test.log
           # Capture the test result using PIPESTATUS (Bash only)
           TEST_RESULT=${PIPESTATUS[0]}
