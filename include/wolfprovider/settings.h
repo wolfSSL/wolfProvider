@@ -69,6 +69,13 @@
     #define WP_FIPS_DENY_LEGACY
 #endif
 
+/* KBKDF, KRB5KDF and AES-CBC-CTS are built here on wolfCrypt's HMAC, CMAC and
+ * AES-CBC, outside the FIPS module boundary. A FIPS build that defines
+ * WP_FIPS_MODULE_ONLY leaves them out. */
+#if defined(WP_FIPS_MODULE_ONLY) && !defined(HAVE_FIPS)
+    #undef WP_FIPS_MODULE_ONLY
+#endif
+
 #define WP_HAVE_DIGEST
 #if !defined(NO_MD5)
     #define WP_HAVE_MD5
@@ -137,8 +144,10 @@
 #endif
 #ifndef NO_AES_CBC
     #define WP_HAVE_AESCBC
-    #define WP_HAVE_AESCTS
-    #define WP_HAVE_KRB5KDF
+    #ifndef WP_FIPS_MODULE_ONLY
+        #define WP_HAVE_AESCTS
+        #define WP_HAVE_KRB5KDF
+    #endif
 #endif
 #ifndef NO_DES3
     #define WP_HAVE_DES3CBC
@@ -362,7 +371,8 @@
 #if defined(WOLFPROV_HAVE_LMS) && !defined(WP_HAVE_LMS)
     #error "LMS requested but unavailable: needs OpenSSL >= 3.6 and wolfSSL master or v5.9.2-stable+ with LMS."
 #endif
-#if !defined(NO_AES_CBC) && (defined(WP_HAVE_HMAC) || defined(WP_HAVE_CMAC))
+#if !defined(NO_AES_CBC) && !defined(WP_FIPS_MODULE_ONLY) && \
+    (defined(WP_HAVE_HMAC) || defined(WP_HAVE_CMAC))
     #define WP_HAVE_KBKDF
 #endif
 #ifndef WP_NO_FORCE_FAIL
