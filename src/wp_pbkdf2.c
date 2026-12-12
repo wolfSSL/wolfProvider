@@ -52,6 +52,18 @@
 #define WP_PBKDF2_MIN_ITERATIONS    1000
 #define WP_PBKDF2_MIN_SALT_LEN      (128 / 8)
 
+/* FIPS v7 marks a derive that ran but is not approved. The mark is read back
+ * as the "fips-indicator" context parameter, named by OpenSSL from 3.4. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+    #define WP_PBKDF2_FIPS_INDICATOR
+    #ifdef OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+        #define WP_PBKDF2_PARAM_FIPS_IND OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+    #else
+        #define WP_PBKDF2_PARAM_FIPS_IND "fips-indicator"
+    #endif
+#endif
+
 
 /**
  * The PBKDF2 context structure.
@@ -80,6 +92,10 @@ typedef struct wp_Pbkdf2Ctx {
     int pkcs5;
     /** PKCS12 key usage byte used in derivation. */
     int keyUse;
+#ifdef WP_PBKDF2_FIPS_INDICATOR
+    /** Last derive succeeded as a FIPS approved operation. */
+    int approved;
+#endif
 } wp_Pbkdf2Ctx;
 
 /**
@@ -236,6 +252,53 @@ static const OSSL_PARAM* wp_kdf_pbkdf2_gettable_ctx_params(wp_Pbkdf2Ctx* ctx,
     return wp_kdf_pbkdf2_supported_gettable_ctx_params;
 }
 
+#ifdef WP_PBKDF2_FIPS_INDICATOR
+/**
+ * Get the PBKDF2 context parameters, including the FIPS indicator.
+ *
+ * @param [in]      ctx     PBKDF2 context object.
+ * @param [in, out] params  Array of parameters and values.
+ * @return  1 on success.
+ * @return  0 on failure.
+ */
+static int wp_kdf_pbkdf2_ind_get_ctx_params(wp_Pbkdf2Ctx* ctx,
+    OSSL_PARAM params[])
+{
+    int ok;
+    OSSL_PARAM* p;
+
+    ok = wp_kdf_pbkdf2_get_ctx_params(ctx, params);
+    if (ok) {
+        p = OSSL_PARAM_locate(params, WP_PBKDF2_PARAM_FIPS_IND);
+        if ((p != NULL) && !OSSL_PARAM_set_int(p, ctx->approved)) {
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+
+/**
+ * Return parameters that can be retrieved from the PBKDF2 context.
+ *
+ * @param [in] ctx      PBKDF2 context object. Unused.
+ * @param [in] provCtx  wolfProvider context. Unused.
+ * @return  Array of parameters.
+ */
+static const OSSL_PARAM* wp_kdf_pbkdf2_ind_gettable_ctx_params(
+    wp_Pbkdf2Ctx* ctx, WOLFPROV_CTX* provCtx)
+{
+    static const OSSL_PARAM wp_kdf_pbkdf2_ind_gettable_params[] = {
+        OSSL_PARAM_size_t(OSSL_KDF_PARAM_SIZE, NULL),
+        OSSL_PARAM_int(WP_PBKDF2_PARAM_FIPS_IND, NULL),
+        OSSL_PARAM_END
+    };
+    (void)ctx;
+    (void)provCtx;
+    return wp_kdf_pbkdf2_ind_gettable_params;
+}
+#endif
+
 
 /*
  * PBKDF-2
@@ -262,6 +325,9 @@ static int wp_kdf_pbkdf2_derive(wp_Pbkdf2Ctx* ctx, unsigned char* key,
 
     WOLFPROV_ENTER(WP_LOG_COMP_PBKDF2, "wp_kdf_pbkdf2_derive");
 
+#ifdef WP_PBKDF2_FIPS_INDICATOR
+    ctx->approved = 0;
+#endif
     if (!wolfssl_prov_is_running()) {
         ok = 0;
     }
@@ -315,6 +381,20 @@ static int wp_kdf_pbkdf2_derive(wp_Pbkdf2Ctx* ctx, unsigned char* key,
             (int)ctx->saltSz, (int)ctx->iterations, (int)keyLen, ctx->mdType,
             NULL, INVALID_DEVID);
         PRIVATE_KEY_LOCK();
+    #ifdef WP_PBKDF2_FIPS_INDICATOR
+        /* The module leaves the iteration count to the caller. As in
+         * OpenSSL, under 1000 reads as not approved (SP 800-132 sec 5.2). */
+        ctx->approved = (rc == 0) &&
+            (ctx->iterations >= WP_PBKDF2_MIN_ITERATIONS);
+        /* Key is derived; a given salt under 128 bits is the expected
+         * indicator (SP 800-132 sec 5.1). Any other one fails below. */
+        if ((rc == WC_FIPS_NOT_APPROVED) && (ctx->salt != NULL) &&
+                (ctx->saltSz < WP_PBKDF2_MIN_SALT_LEN)) {
+            WOLFPROV_MSG(WP_LOG_COMP_PBKDF2,
+                "PBKDF2 salt under 128 bits is not FIPS approved");
+            rc = 0;
+        }
+    #endif
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_PBKDF2_ex", rc);
             ok = 0;
@@ -391,9 +471,15 @@ const OSSL_DISPATCH wp_kdf_pbkdf2_functions[] = {
     { OSSL_FUNC_KDF_SETTABLE_CTX_PARAMS,
                                      (DFUNC)wp_kdf_pbkdf2_settable_ctx_params },
     { OSSL_FUNC_KDF_SET_CTX_PARAMS,      (DFUNC)wp_kdf_pbkdf2_set_ctx_params  },
+#ifdef WP_PBKDF2_FIPS_INDICATOR
+    { OSSL_FUNC_KDF_GETTABLE_CTX_PARAMS,
+                                 (DFUNC)wp_kdf_pbkdf2_ind_gettable_ctx_params },
+    { OSSL_FUNC_KDF_GET_CTX_PARAMS,  (DFUNC)wp_kdf_pbkdf2_ind_get_ctx_params  },
+#else
     { OSSL_FUNC_KDF_GETTABLE_CTX_PARAMS,
                                      (DFUNC)wp_kdf_pbkdf2_gettable_ctx_params },
     { OSSL_FUNC_KDF_GET_CTX_PARAMS,      (DFUNC)wp_kdf_pbkdf2_get_ctx_params  },
+#endif
     { 0, NULL }
 };
 

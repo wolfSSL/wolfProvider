@@ -610,6 +610,10 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_pbkdf2, NULL),
         #endif
     #endif
+    #if defined(WP_HAVE_SHA256) && \
+        (!defined(HAVE_FIPS) || FIPS_VERSION_GE(7,0))
+        TEST_DECL(test_pbkdf2_short_salt, NULL),
+    #endif
 #endif
 
 #if defined(WP_HAVE_ED25519) || defined(WP_HAVE_ED448)

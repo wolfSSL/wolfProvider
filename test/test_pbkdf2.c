@@ -374,4 +374,140 @@ int test_pbkdf2(void *data)
     return err;
 }
 
+#if !defined(HAVE_FIPS) || FIPS_VERSION_GE(7,0)
+#if defined(HAVE_FIPS) && defined(WC_HAVE_FIPS_INDICATOR) && \
+    !defined(FIPS_NO_WRAPPERS)
+#define TEST_PBKDF2_FIPS_INDICATOR
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_PBKDF2_PARAM_FIPS_IND OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_PBKDF2_PARAM_FIPS_IND "fips-indicator"
+#endif
+
+/* One derive on a reused context, with the result and indicator expected. */
+typedef struct Pbkdf2IndStep {
+    const char* msg;
+    uint64_t iter;
+    size_t saltLen;
+    size_t keyLen;
+    int ok;
+    int indicator;
+    int noSalt;
+} Pbkdf2IndStep;
+
+/* Derive on the context, then check the result and its FIPS indicator. */
+static int pbkdf2_indicator_step(EVP_KDF_CTX* kctx, const Pbkdf2IndStep* step)
+{
+    static unsigned char pass[] = "password";
+    static unsigned char salt[16] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16
+    };
+    int err = 0;
+    int indicator = -1;
+    uint64_t iter = step->iter;
+    char digest[] = "SHA256";
+    unsigned char key[32];
+    OSSL_PARAM params[5];
+    OSSL_PARAM getParams[2];
+    OSSL_PARAM* p = params;
+
+    /* The salt is first so that a step can leave it out. */
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, salt,
+        step->saltLen);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD,
+        pass, sizeof(pass) - 1);
+    params[2] = OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_ITER, &iter);
+    params[3] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest,
+        0);
+    params[4] = OSSL_PARAM_construct_end();
+    getParams[0] = OSSL_PARAM_construct_int(TEST_PBKDF2_PARAM_FIPS_IND,
+        &indicator);
+    getParams[1] = OSSL_PARAM_construct_end();
+
+    if (step->noSalt) {
+        p++;
+    }
+
+    PRINT_MSG("PBKDF2 %s", step->msg);
+    if ((EVP_KDF_derive(kctx, key, step->keyLen, p) > 0) != step->ok) {
+        PRINT_MSG("PBKDF2 derive result not as expected");
+        err = 1;
+    }
+    if ((err == 0) && (EVP_KDF_CTX_get_params(kctx, getParams) != 1)) {
+        PRINT_MSG("PBKDF2 FIPS indicator not readable");
+        err = 1;
+    }
+    if ((err == 0) && (indicator != step->indicator)) {
+        PRINT_MSG("PBKDF2 FIPS indicator is %d", indicator);
+        err = 1;
+    }
+
+    return err;
+}
+
+/* The indicator follows each derive on one context and never goes stale. */
+static int test_pbkdf2_indicator(void)
+{
+    static const Pbkdf2IndStep steps[] = {
+        { "missing salt is refused",                   2048,  0, 32, 0, 0, 1 },
+        { "128-bit salt reads as approved",            2048, 16, 32, 1, 1, 0 },
+        { "short salt reads as not approved",          2048,  8, 32, 1, 0, 0 },
+        { "128-bit salt reads as approved again",      2048, 16, 32, 1, 1, 0 },
+        { "refused derive reads as not approved",      2048, 16, 13, 0, 0, 0 },
+        { "128-bit salt reads as approved again",      2048, 16, 32, 1, 1, 0 },
+        { "empty output reads as not approved",        2048, 16,  0, 0, 0, 0 },
+        { "128-bit salt reads as approved again",      2048, 16, 32, 1, 1, 0 },
+        { "low iteration count reads as not approved",   10, 16, 32, 1, 0, 0 }
+    };
+    int err = 0;
+    size_t i;
+    EVP_KDF* kdf = NULL;
+    EVP_KDF_CTX* kctx = NULL;
+
+    kdf = EVP_KDF_fetch(wpLibCtx, "PBKDF2", NULL);
+    if (kdf == NULL) {
+        err = 1;
+    }
+    if (err == 0) {
+        kctx = EVP_KDF_CTX_new(kdf);
+        if (kctx == NULL) {
+            err = 1;
+        }
+    }
+    for (i = 0; (err == 0) && (i < (sizeof(steps) / sizeof(*steps))); i++) {
+        err = pbkdf2_indicator_step(kctx, &steps[i]);
+    }
+
+    EVP_KDF_CTX_free(kctx);
+    EVP_KDF_free(kdf);
+    return err;
+}
+#endif
+
+/*
+ * PBKDF2 with a salt under 128 bits derives the same key as OpenSSL. FIPS v7
+ * flags it as not approved, which is not a failure.
+ */
+int test_pbkdf2_short_salt(void *data)
+{
+    static const unsigned char salt8[8] = {
+        1, 2, 3, 4, 5, 6, 7, 8
+    };
+    int err;
+
+    (void)data;
+
+    PRINT_MSG("PBKDF2 default, short salt accepted");
+    err = pbkdf2_compare(2048, salt8, sizeof(salt8), 0, 0, 32, 1);
+#ifdef TEST_PBKDF2_FIPS_INDICATOR
+    if (err == 0) {
+        err = test_pbkdf2_indicator();
+    }
+#endif
+
+    return err;
+}
+#endif
+
 #endif /* WP_HAVE_PBE && WP_HAVE_SHA256 */
