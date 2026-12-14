@@ -348,8 +348,10 @@
 #endif
 #if !defined(__has_include)
     #define WP_LMS_HEADER
-#elif __has_include(<wolfssl/wolfcrypt/wc_lms.h>)
-    #define WP_LMS_HEADER
+#else
+    #if __has_include(<wolfssl/wolfcrypt/wc_lms.h>)
+        #define WP_LMS_HEADER
+    #endif
 #endif
 #if defined(WOLFPROV_HAVE_LMS) && defined(HAVE_FIPS)
     #error "LMS is unavailable in FIPS builds until CAST integration is added."
