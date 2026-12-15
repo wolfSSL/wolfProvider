@@ -321,6 +321,40 @@ Defining `WP_ALLOW_NON_FIPS` when building wolfProvider explicitly opts out of
 these restrictions, provided the underlying wolfCrypt algorithms are compiled
 in. This override is disabled by default and permits non-FIPS operations.
 
+### wolfCrypt FIPS v7 Builds (Preliminary)
+
+wolfCrypt FIPS v7 has not been released. This section describes the pre-release
+code and may change before the module is validated.
+
+KBKDF, KRB5KDF and AES-CBC-CTS are implemented in wolfProvider on top of
+wolfCrypt's HMAC, CMAC and AES-CBC. The primitives run in the FIPS module, but
+the three algorithms are outside the v7 module boundary. A v7 build that must
+offer only the services of the module needs `WP_FIPS_MODULE_ONLY` defined when
+building wolfProvider:
+
+```bash
+# Build script
+WOLFPROV_CONFIG_CFLAGS="-DWP_FIPS_MODULE_ONLY" \
+./scripts/build-wolfprovider.sh --replace-default --fips-bundle=/path/to/fips-bundle --fips-check=v7.0.0
+
+# Manual build
+./configure --with-openssl=/usr/local/openssl \
+    --with-wolfssl=/usr/local/wolfssl-fips \
+    --enable-replace-default CFLAGS="-DWP_FIPS_MODULE_ONLY"
+```
+
+With the flag defined, these names are not registered and cannot be fetched:
+
+| Algorithm | Names |
+|-----------|-------|
+| AES-CBC-CTS | AES-128-CBC-CTS, AES-192-CBC-CTS, AES-256-CBC-CTS |
+| KBKDF | KBKDF |
+| KRB5KDF | KRB5KDF |
+
+The flag is not set automatically. Kerberos needs all three algorithms, so they
+stay available in a FIPS build unless the flag is defined. It has no effect in
+a build without FIPS.
+
 ---
 
 ## Troubleshooting

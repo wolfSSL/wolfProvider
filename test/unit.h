@@ -120,6 +120,9 @@ int test_ct_masks(void *data);
 int test_fips_legacy_algorithms(void *data);
 int test_fips_legacy_kdfs(void *data);
 int test_fips_legacy_key_decrypt(void *data);
+#ifdef WP_FIPS_MODULE_ONLY
+int test_fips_module_only(void *data);
+#endif
 
 #define WP_VALGRIND_TEST 0x1
 

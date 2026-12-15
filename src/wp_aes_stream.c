@@ -197,6 +197,8 @@ static int wp_aes_stream_get_params(OSSL_PARAM params[], unsigned int mode,
             ok = 0;
         }
     }
+#else
+    (void)flags;
 #endif /* WP_HAVE_AESCTS */
 
     WOLFPROV_LEAVE(WP_LOG_COMP_AES, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);

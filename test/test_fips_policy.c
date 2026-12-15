@@ -347,3 +347,54 @@ int test_fips_legacy_key_decrypt(void* data)
     return err;
 }
 #endif /* WP_FIPS_DENY_LEGACY */
+
+#ifdef WP_FIPS_MODULE_ONLY
+/* A module-only build must not offer what the module has no service for. */
+int test_fips_module_only(void* data)
+{
+    static const char* const ciphers[] = {
+        "AES-128-CBC-CTS", "AES-192-CBC-CTS", "AES-256-CBC-CTS"
+    };
+    static const char* const kdfs[] = { "KBKDF", "KRB5KDF" };
+#ifdef WP_HAVE_AESCBC
+    static const char* const kept[] = {
+        "AES-128-CBC", "AES-192-CBC", "AES-256-CBC"
+    };
+#endif
+    int err = 0;
+    size_t i;
+    EVP_CIPHER* cipher = NULL;
+    EVP_KDF* kdf = NULL;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < sizeof(ciphers) / sizeof(*ciphers)); i++) {
+        cipher = EVP_CIPHER_fetch(wpLibCtx, ciphers[i], NULL);
+        if (cipher != NULL) {
+            PRINT_ERR_MSG("%s is offered in a module-only build", ciphers[i]);
+            err = 1;
+        }
+        EVP_CIPHER_free(cipher);
+    }
+    for (i = 0; (err == 0) && (i < sizeof(kdfs) / sizeof(*kdfs)); i++) {
+        kdf = EVP_KDF_fetch(wpLibCtx, kdfs[i], NULL);
+        if (kdf != NULL) {
+            PRINT_ERR_MSG("%s is offered in a module-only build", kdfs[i]);
+            err = 1;
+        }
+        EVP_KDF_free(kdf);
+    }
+#ifdef WP_HAVE_AESCBC
+    for (i = 0; (err == 0) && (i < sizeof(kept) / sizeof(*kept)); i++) {
+        cipher = EVP_CIPHER_fetch(wpLibCtx, kept[i], NULL);
+        if (cipher == NULL) {
+            PRINT_ERR_MSG("%s is missing from a module-only build", kept[i]);
+            err = 1;
+        }
+        EVP_CIPHER_free(cipher);
+    }
+#endif
+    ERR_clear_error();
+    return err;
+}
+#endif /* WP_FIPS_MODULE_ONLY */

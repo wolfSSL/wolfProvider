@@ -28,6 +28,8 @@
 #include <wolfprovider/alg_funcs.h>
 #include <wolfprovider/internal.h>
 
+#ifdef WP_HAVE_KBKDF
+
 /* KDF modes */
 #define WP_KDF_MODE_COUNTER  0
 #define WP_KDF_MODE_FEEDBACK 1
@@ -752,3 +754,5 @@ const OSSL_DISPATCH wp_kdf_kbkdf_functions[] = {
     { OSSL_FUNC_KDF_GET_CTX_PARAMS, (DFUNC)wp_kdf_kbkdf_get_ctx_params },
     { 0, NULL }
 };
+
+#endif /* WP_HAVE_KBKDF */
