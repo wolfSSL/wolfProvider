@@ -644,6 +644,9 @@ int test_ecc_encoder_import_object(void *data);
 int test_pbe(void *data);
 #if defined(WP_HAVE_SHA256)
 int test_pbkdf2(void *data);
+#if !defined(HAVE_FIPS) || FIPS_VERSION_GE(7,0)
+int test_pbkdf2_short_salt(void *data);
+#endif
 #endif
 #endif /* WP_HAVE_PBE */
 
