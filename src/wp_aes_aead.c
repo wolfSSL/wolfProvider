@@ -1211,26 +1211,30 @@ static int wp_aesgcm_iv_inc(wp_AeadCtx* ctx)
     return ok;
 }
 
-#ifdef WOLFSSL_AESGCM_STREAM
-/* Accept the not approved mark FIPS v7 returns for an IV under 96 bits, and
- * keep it for the indicator until the next IV is set up. */
-static int wp_aesgcm_iv_rc(wp_AeadCtx* ctx, int rc, size_t ivLen)
+/* FIPS v7 runs GCM with an IV under 96 bits and marks the call not approved.
+ * It keeps marking calls with that key until a new key is set. */
+static int wp_aesgcm_fips_rc(wp_AeadCtx* ctx, int rc)
 {
 #ifdef WP_AESGCM_FIPS_INDICATOR
-    ctx->notApproved = 0;
-    if ((rc == WC_FIPS_NOT_APPROVED) && (ivLen < GCM_NONCE_MID_SZ)) {
-        WOLFPROV_MSG(WP_LOG_COMP_AES,
-            "AES-GCM IV under 96 bits is not FIPS approved");
+    if (rc == WC_FIPS_NOT_APPROVED) {
+        WOLFPROV_MSG(WP_LOG_COMP_AES, "AES-GCM call is not FIPS approved");
         ctx->notApproved = 1;
         rc = 0;
     }
 #else
     (void)ctx;
-    (void)ivLen;
 #endif
     return rc;
 }
+
+/* A new IV starts a new answer for the indicator. */
+static int wp_aesgcm_iv_rc(wp_AeadCtx* ctx, int rc)
+{
+#ifdef WP_AESGCM_FIPS_INDICATOR
+    ctx->notApproved = 0;
 #endif
+    return wp_aesgcm_fips_rc(ctx, rc);
+}
 
 /* Let wolfCrypt finish an abandoned operation before issuing its next IV.
  * For one-shot GCM, an empty encryption consumes the reserved IV. */
@@ -1244,6 +1248,7 @@ static int wp_aesgcm_close_iv(wp_AeadCtx* ctx)
 
 #ifdef WOLFSSL_AESGCM_STREAM
         rc = wc_AesGcmEncryptFinal(&ctx->aes, tag, (word32)sizeof(tag));
+        rc = wp_aesgcm_fips_rc(ctx, rc);
 #else
         unsigned char iv[AES_BLOCK_SIZE];
 
@@ -1280,12 +1285,12 @@ static int wp_aesgcm_init_iv(wp_AeadCtx* ctx)
         if (ok) {
             rc = wc_AesGcmEncryptInit_ex(&ctx->aes, NULL, 0, ctx->iv,
                 (word32)ctx->ivLen);
-            rc = wp_aesgcm_iv_rc(ctx, rc, ctx->ivLen);
+            rc = wp_aesgcm_iv_rc(ctx, rc);
             ctx->ivModOpen = (rc == 0);
         }
     } else {
         rc = wc_AesGcmInit(&ctx->aes, NULL, 0, ctx->iv, (word32)ctx->ivLen);
-        rc = wp_aesgcm_iv_rc(ctx, rc, ctx->ivLen);
+        rc = wp_aesgcm_iv_rc(ctx, rc);
     }
     if (rc != 0) {
         WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG,
@@ -1447,6 +1452,7 @@ static int wp_aesgcm_tls_iv_set_fixed(wp_AeadCtx* ctx, unsigned char* iv,
             if (ok) {
                 rc = wc_AesGcmSetIV(&ctx->aes, (word32)ctx->ivLen, iv,
                     (word32)len, wp_provctx_get_rng(ctx->provCtx));
+                rc = wp_aesgcm_iv_rc(ctx, rc);
                 if (rc != 0) {
                     WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmSetIV", rc);
                     ok = 0;
@@ -1550,7 +1556,7 @@ static int wp_aesgcm_einit(wp_AeadCtx* ctx, const unsigned char *key,
         }
         else if (key != NULL) {
             rc = wc_AesGcmEncryptInit(aes, key, (word32)keyLen, iv, (word32)ivLen);
-            rc = wp_aesgcm_iv_rc(ctx, rc, ivLen);
+            rc = wp_aesgcm_iv_rc(ctx, rc);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmEncryptInit", rc);
                 ok = 0;
@@ -1651,7 +1657,7 @@ static int wp_aesgcm_dinit(wp_AeadCtx *ctx, const unsigned char *key,
 #ifdef WOLFSSL_AESGCM_STREAM
     if (ok && key != NULL) {
         int rc = wc_AesGcmDecryptInit(aes, key, (word32)keyLen, iv, (word32)ivLen);
-        rc = wp_aesgcm_iv_rc(ctx, rc, ivLen);
+        rc = wp_aesgcm_iv_rc(ctx, rc);
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmDecryptInit", rc);
             ok = 0;
@@ -1903,6 +1909,7 @@ static int wp_aesgcm_stream_update(wp_AeadCtx *ctx, unsigned char *out,
         else {
             rc = wc_AesGcmDecryptUpdate(&ctx->aes, out, in, (word32)inLen, aad, (word32)aadLen);
         }
+        rc = wp_aesgcm_fips_rc(ctx, rc);
         if (rc == 0) {
             if (out != NULL) {
                 oLen = inLen;
@@ -1964,7 +1971,7 @@ static int wp_aesgcm_stream_final(wp_AeadCtx *ctx, unsigned char *out,
     }
     if ((!done) && ok && (ctx->ivState == IV_STATE_BUFFERED)) {
         rc = wc_AesGcmInit(aes, NULL, 0, ctx->iv, (word32)ctx->ivLen);
-        rc = wp_aesgcm_iv_rc(ctx, rc, ctx->ivLen);
+        rc = wp_aesgcm_iv_rc(ctx, rc);
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmInit", rc);
             ok = 0;
@@ -1980,12 +1987,14 @@ static int wp_aesgcm_stream_final(wp_AeadCtx *ctx, unsigned char *out,
 
         if (ctx->enc) {
             rc = wc_AesGcmEncryptFinal(aes, ctx->buf, sizeof(ctx->buf));
+            rc = wp_aesgcm_fips_rc(ctx, rc);
             if (rc == 0) {
                 ctx->ivModOpen = 0;
             }
         }
         else {
             rc = wc_AesGcmDecryptFinal(aes, ctx->buf, (word32)ctx->tagLen);
+            rc = wp_aesgcm_fips_rc(ctx, rc);
         }
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmEncryptFinal/wc_AesGcmDecryptFinal", rc);

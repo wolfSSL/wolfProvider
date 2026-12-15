@@ -2013,12 +2013,14 @@ static int test_aes_gcm_indicator_step(EVP_CIPHER_CTX* ctx, int ivLen,
     return err;
 }
 
-/* An IV wolfCrypt generates after a short IV reads as approved again. */
+/* A new key and an IV wolfCrypt generates after a short IV read as approved
+ * again. FIPS v7 keeps marking a key used with a short IV until it is reset. */
 static int test_aes_gcm_indicator_iv_gen(EVP_CIPHER_CTX* ctx)
 {
     int err;
     int len;
     int indicator = -1;
+    unsigned char key[16] = { 0 };
     unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN] = { 0 };
     unsigned char ivOut[EVP_GCM_TLS_EXPLICIT_IV_LEN];
     unsigned char msg[] = "Test pattern";
@@ -2037,7 +2039,7 @@ static int test_aes_gcm_indicator_iv_gen(EVP_CIPHER_CTX* ctx)
             NULL) != 1;
     }
     if (err == 0) {
-        err = EVP_EncryptInit_ex2(ctx, NULL, NULL, NULL, NULL) != 1;
+        err = EVP_EncryptInit_ex2(ctx, NULL, key, NULL, NULL) != 1;
     }
     if (err == 0) {
         err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
