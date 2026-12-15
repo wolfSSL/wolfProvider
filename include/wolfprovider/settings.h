@@ -216,7 +216,8 @@
     #endif
     #define WP_HAVE_ECKEYGEN
 #endif
-#ifdef HAVE_CURVE25519
+/* wolfCrypt FIPS v7 allows X25519 only inside its ML-KEM hybrid. */
+#if defined(HAVE_CURVE25519) && !defined(WC_X25519_HYBRID_ONLY)
      #define WP_HAVE_X25519
 #endif
 #ifdef HAVE_ED25519
