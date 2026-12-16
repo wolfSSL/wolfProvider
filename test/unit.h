@@ -314,6 +314,13 @@ int test_aes_gcm_final_no_update_no_iv(void *data);
 int test_aes_gcm_iv_gen_single_update(void *data);
 int test_aes_gcm_single_update(void *data);
 #endif
+/* FIPS modules before v7 refuse an IV under 96 bits. */
+#if !defined(HAVE_FIPS) || (FIPS_VERSION_GE(7,0) && \
+    defined(WOLFSSL_AESGCM_STREAM) && defined(WC_HAVE_FIPS_INDICATOR) && \
+    !defined(FIPS_NO_WRAPPERS))
+    #define WP_TEST_AESGCM_SHORT_IV
+int test_aes_gcm_short_iv(void *data);
+#endif
 #endif /* WP_HAVE_AESGCM */
 
 #if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)

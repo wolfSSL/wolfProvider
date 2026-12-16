@@ -1931,6 +1931,348 @@ int test_aes128_gcm_key_then_iv(void *data)
     return err;
 }
 
+#ifdef WP_TEST_AESGCM_SHORT_IV
+#ifdef HAVE_FIPS
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_AESGCM_PARAM_FIPS_IND OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_AESGCM_PARAM_FIPS_IND "fips-indicator"
+#endif
+
+/* Encrypt, then decrypt, with one IV length and check the indicator after
+ * each. Without data, only the final call sets up the IV. */
+static int test_aes_gcm_indicator_step(EVP_CIPHER_CTX* ctx, int ivLen,
+    int withData, int expected)
+{
+    int err = 0;
+    int enc;
+    int len;
+    int indicator;
+    unsigned char key[16] = { 0 };
+    unsigned char iv[AES_BLOCK_SIZE] = { 0 };
+    unsigned char msg[] = "Test pattern";
+    unsigned char ct[sizeof(msg)];
+    unsigned char pt[sizeof(msg)];
+    unsigned char tag[AES_BLOCK_SIZE];
+    unsigned char fin[AES_BLOCK_SIZE];
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(TEST_AESGCM_PARAM_FIPS_IND,
+        &indicator);
+    params[1] = OSSL_PARAM_construct_end();
+
+    PRINT_MSG("AES-128-GCM %d-byte IV%s reads as %s", ivLen,
+        withData ? "" : ", no data", expected ? "approved" : "not approved");
+    for (enc = 1; (err == 0) && (enc >= 0); enc--) {
+        indicator = -1;
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, ivLen,
+            NULL) != 1;
+        if (err == 0) {
+            err = EVP_CipherInit_ex2(ctx, NULL, key, iv, enc, NULL) != 1;
+        }
+        if ((err == 0) && withData) {
+            err = EVP_CipherUpdate(ctx, enc ? ct : pt, &len, enc ? msg : ct,
+                (int)sizeof(msg)) != 1;
+        }
+        if ((err == 0) && (!enc)) {
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                (int)sizeof(tag), tag) != 1;
+        }
+        if (err == 0) {
+            err = EVP_CipherFinal_ex(ctx, fin, &len) != 1;
+        }
+        if ((err == 0) && enc) {
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                (int)sizeof(tag), tag) != 1;
+        }
+        if ((err == 0) && withData && (!enc) &&
+                (memcmp(pt, msg, sizeof(msg)) != 0)) {
+            err = 1;
+        }
+        if ((err == 0) && (EVP_CIPHER_CTX_get_params(ctx, params) != 1)) {
+            PRINT_MSG("AES-GCM FIPS indicator not readable");
+            err = 1;
+        }
+        if ((err == 0) && (indicator != expected)) {
+            PRINT_MSG("AES-GCM FIPS indicator is %d", indicator);
+            err = 1;
+        }
+        /* The answer belongs to the finished operation, not the next IV. */
+        if (err == 0) {
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                (ivLen < 12) ? 12 : 8, NULL) != 1;
+        }
+        indicator = -1;
+        if ((err == 0) && ((EVP_CIPHER_CTX_get_params(ctx, params) != 1) ||
+                (indicator != expected))) {
+            PRINT_MSG("AES-GCM FIPS indicator changed with the IV length");
+            err = 1;
+        }
+    }
+
+    return err;
+}
+
+/* A new key and an IV wolfCrypt generates after a short IV read as approved
+ * again. FIPS v7 keeps marking a key used with a short IV until it is reset. */
+static int test_aes_gcm_indicator_iv_gen(EVP_CIPHER_CTX* ctx)
+{
+    int err;
+    int len;
+    int indicator = -1;
+    unsigned char key[16] = { 0 };
+    unsigned char fixed[EVP_GCM_TLS_FIXED_IV_LEN] = { 0 };
+    unsigned char ivOut[EVP_GCM_TLS_EXPLICIT_IV_LEN];
+    unsigned char msg[] = "Test pattern";
+    unsigned char ct[sizeof(msg)];
+    unsigned char fin[AES_BLOCK_SIZE];
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(TEST_AESGCM_PARAM_FIPS_IND,
+        &indicator);
+    params[1] = OSSL_PARAM_construct_end();
+
+    err = test_aes_gcm_indicator_step(ctx, 8, 1, 0);
+    if (err == 0) {
+        PRINT_MSG("AES-128-GCM generated 12-byte IV reads as approved");
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12,
+            NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptInit_ex2(ctx, NULL, key, NULL, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+            (int)sizeof(fixed), fixed) != 1;
+    }
+    if (err == 0) {
+        err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+            (int)sizeof(ivOut), ivOut) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptUpdate(ctx, ct, &len, msg, (int)sizeof(msg)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_EncryptFinal_ex(ctx, fin, &len) != 1;
+    }
+    if ((err == 0) && ((EVP_CIPHER_CTX_get_params(ctx, params) != 1) ||
+            (indicator != 1))) {
+        PRINT_MSG("AES-GCM FIPS indicator is %d", indicator);
+        err = 1;
+    }
+
+    return err;
+}
+
+/* A TLS record with the key of a short IV runs and reads as not approved, as
+ * the module marks that key until it is set again. */
+static int test_aes_gcm_indicator_tls(EVP_CIPHER* cipher)
+{
+    /* Encrypt, fixed IV length (-1 is the whole IV), new key, expected. */
+    static const int recs[][4] = {
+        { 1, -1,                       0, 0 },
+        { 1, EVP_GCM_TLS_FIXED_IV_LEN, 0, 0 },
+        { 0, EVP_GCM_TLS_FIXED_IV_LEN, 0, 0 },
+        { 1, -1,                       1, 1 }
+    };
+    int err = 0;
+    int i;
+    int len;
+    int indicator;
+    unsigned char key[16] = { 0 };
+    unsigned char iv[12] = { 0 };
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    unsigned char msg[] = "Test pattern";
+    unsigned char rec[EVP_GCM_TLS_EXPLICIT_IV_LEN + sizeof(msg) +
+        EVP_GCM_TLS_TAG_LEN];
+    unsigned char sent[sizeof(rec)];
+    OSSL_PARAM params[2];
+    EVP_CIPHER_CTX* ctx = NULL;
+
+    params[0] = OSSL_PARAM_construct_int(TEST_AESGCM_PARAM_FIPS_IND,
+        &indicator);
+    params[1] = OSSL_PARAM_construct_end();
+
+    aad[8]  = 23; /* Content type */
+    aad[9]  = 3;  /* Protocol major version */
+    aad[10] = 3;  /* Protocol minor version */
+
+    for (i = 0; (err == 0) && (i < (int)(sizeof(recs) / sizeof(*recs)));
+            i++) {
+        ctx = EVP_CIPHER_CTX_new();
+        if (ctx == NULL) {
+            err = 1;
+        }
+        if (err == 0) {
+            err = EVP_CipherInit_ex2(ctx, cipher, NULL, NULL, 1, NULL) != 1;
+        }
+        if (err == 0) {
+            err = test_aes_gcm_indicator_step(ctx, 8, 1, 0);
+        }
+        if (err == 0) {
+            PRINT_MSG("AES-128-GCM TLS %s with %s reads as %s",
+                recs[i][0] ? "encrypt" : "decrypt",
+                recs[i][2] ? "a new key" : "the short IV's key",
+                recs[i][3] ? "approved" : "not approved");
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                (int)sizeof(iv), NULL) != 1;
+        }
+        if (err == 0) {
+            err = EVP_CipherInit_ex2(ctx, NULL, recs[i][2] ? key : NULL, NULL,
+                recs[i][0], NULL) != 1;
+        }
+        if (err == 0) {
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                recs[i][1], iv) != 1;
+        }
+        if (err == 0) {
+            if (recs[i][0]) {
+                memset(rec, 0, sizeof(rec));
+                memcpy(rec + EVP_GCM_TLS_EXPLICIT_IV_LEN, msg, sizeof(msg));
+                aad[12] = (unsigned char)(sizeof(rec) - EVP_GCM_TLS_TAG_LEN);
+            }
+            else {
+                memcpy(rec, sent, sizeof(rec));
+                aad[12] = (unsigned char)sizeof(rec);
+            }
+            err = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_TLS1_AAD,
+                EVP_AEAD_TLS1_AAD_LEN, aad) != EVP_GCM_TLS_TAG_LEN;
+        }
+        if (err == 0) {
+            err = EVP_CipherUpdate(ctx, rec, &len, rec, (int)sizeof(rec)) != 1;
+        }
+        if ((err == 0) && recs[i][0]) {
+            memcpy(sent, rec, sizeof(rec));
+        }
+        if ((err == 0) && (!recs[i][0])) {
+            err = memcmp(rec + EVP_GCM_TLS_EXPLICIT_IV_LEN, msg,
+                sizeof(msg)) != 0;
+        }
+        indicator = -1;
+        if ((err == 0) && ((EVP_CIPHER_CTX_get_params(ctx, params) != 1) ||
+                (indicator != recs[i][3]))) {
+            PRINT_MSG("AES-GCM FIPS indicator is %d", indicator);
+            err = 1;
+        }
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = NULL;
+    }
+
+    return err;
+}
+
+/* Only a GCM context lists the indicator. */
+static int test_aes_gcm_indicator_gettable(const char* name, int expected)
+{
+    int err = 0;
+    EVP_CIPHER* cipher;
+    EVP_CIPHER_CTX* ctx = NULL;
+    const OSSL_PARAM* p;
+
+    PRINT_MSG("%s %s the FIPS indicator", name,
+        expected ? "lists" : "does not list");
+    cipher = EVP_CIPHER_fetch(wpLibCtx, name, "");
+    if (cipher == NULL) {
+        err = 1;
+    }
+    if (err == 0) {
+        ctx = EVP_CIPHER_CTX_new();
+        if (ctx == NULL) {
+            err = 1;
+        }
+    }
+    if (err == 0) {
+        err = EVP_CipherInit_ex2(ctx, cipher, NULL, NULL, 1, NULL) != 1;
+    }
+    if (err == 0) {
+        p = OSSL_PARAM_locate_const(EVP_CIPHER_CTX_gettable_params(ctx),
+            TEST_AESGCM_PARAM_FIPS_IND);
+        if ((p != NULL) != (expected != 0)) {
+            err = 1;
+        }
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return err;
+}
+
+/* The indicator follows the IV length on one reused context. */
+static int test_aes_gcm_indicator(void)
+{
+    static const int steps[][3] = {
+        { 12, 1, 1 },
+        {  8, 1, 0 },
+        { 12, 1, 1 },
+        {  1, 1, 0 },
+        { 16, 1, 1 },
+        {  8, 0, 0 },
+        { 12, 0, 1 }
+    };
+    int err = 0;
+    size_t i;
+    EVP_CIPHER* cipher;
+    EVP_CIPHER_CTX* ctx = NULL;
+
+    cipher = EVP_CIPHER_fetch(wpLibCtx, "AES-128-GCM", "");
+    if (cipher == NULL) {
+        err = 1;
+    }
+    if (err == 0) {
+        ctx = EVP_CIPHER_CTX_new();
+        if (ctx == NULL) {
+            err = 1;
+        }
+    }
+    if (err == 0) {
+        err = EVP_CipherInit_ex2(ctx, cipher, NULL, NULL, 1, NULL) != 1;
+    }
+    for (i = 0; (err == 0) && (i < (sizeof(steps) / sizeof(*steps))); i++) {
+        err = test_aes_gcm_indicator_step(ctx, steps[i][0], steps[i][1],
+            steps[i][2]);
+    }
+    if (err == 0) {
+        err = test_aes_gcm_indicator_iv_gen(ctx);
+    }
+    if (err == 0) {
+        err = test_aes_gcm_indicator_tls(cipher);
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return err;
+}
+#endif
+
+/*
+ * AES-GCM with a 64-bit IV matches OpenSSL. FIPS v7 marks an IV under 96 bits
+ * as not approved, which is not a failure.
+ */
+int test_aes_gcm_short_iv(void *data)
+{
+    int err;
+
+    PRINT_MSG("AES-128-GCM with a 64-bit IV, against OpenSSL");
+    err = test_aes_tag(data, "AES-128-GCM", 16, 8, 0, 0);
+#ifdef HAVE_FIPS
+    if (err == 0) {
+        err = test_aes_gcm_indicator();
+    }
+    if (err == 0) {
+        err = test_aes_gcm_indicator_gettable("AES-128-GCM", 1);
+    }
+#ifdef WP_HAVE_AESCCM
+    if (err == 0) {
+        err = test_aes_gcm_indicator_gettable("AES-128-CCM", 0);
+    }
+#endif
+#endif
+
+    return err;
+}
+#endif
+
 /*
  * GCM streaming decryption with a tampered authentication tag.
  * Verifies that DecryptFinal correctly rejects a forged tag.

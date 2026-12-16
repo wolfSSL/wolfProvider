@@ -361,6 +361,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes_gcm_iv_gen_single_update, NULL),
     TEST_DECL(test_aes_gcm_single_update, NULL),
 #endif
+#ifdef WP_TEST_AESGCM_SHORT_IV
+    TEST_DECL(test_aes_gcm_short_iv, NULL),
+#endif
 #endif
 #if defined(WP_HAVE_AESGCM) || defined(WP_HAVE_AESCCM)
     TEST_DECL(test_aes_aead_ctx_copy, NULL),
