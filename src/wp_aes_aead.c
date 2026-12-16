@@ -1792,6 +1792,7 @@ static int wp_aesgcm_tls_cipher(wp_AeadCtx* ctx, unsigned char* out,
             rc = wc_AesGcmEncrypt_ex(&ctx->aes, out, in, (word32)len, ctx->iv,
                     (word32)ctx->ivLen, out + len, EVP_GCM_TLS_TAG_LEN,
                     ctx->buf, EVP_AEAD_TLS1_AAD_LEN);
+            rc = wp_aesgcm_iv_rc(ctx, rc);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmEncrypt_ex", rc);
                 ok = 0;
@@ -1804,6 +1805,7 @@ static int wp_aesgcm_tls_cipher(wp_AeadCtx* ctx, unsigned char* out,
             rc = wc_AesGcmEncrypt(&ctx->aes, out, in, (word32)len, ctx->iv,
                     (word32)ctx->ivLen, out + len, EVP_GCM_TLS_TAG_LEN,
                     ctx->buf, EVP_AEAD_TLS1_AAD_LEN);
+            rc = wp_aesgcm_iv_rc(ctx, rc);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmEncrypt", rc);
                 ok = 0;
@@ -1816,6 +1818,7 @@ static int wp_aesgcm_tls_cipher(wp_AeadCtx* ctx, unsigned char* out,
             rc = wc_AesGcmDecrypt(&ctx->aes, out, in, (word32)len, ctx->iv,
                     (word32)ctx->ivLen, in + len, EVP_GCM_TLS_TAG_LEN, ctx->buf,
                     EVP_AEAD_TLS1_AAD_LEN);
+            rc = wp_aesgcm_iv_rc(ctx, rc);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmDecrypt", rc);
                 OPENSSL_cleanse(out, len);
