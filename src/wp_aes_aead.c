@@ -115,6 +115,8 @@ typedef struct wp_AeadCtx {
 #ifdef WP_AESGCM_FIPS_INDICATOR
     /** FIPS v7 marked the IV in use as not approved. */
     unsigned int notApproved:1;
+    /** Key used with an IV under 96 bits; FIPS v7 marks it until reset. */
+    unsigned int shortIvKey:1;
 #endif
 
     /** Buffer to hold TLS AAD or tag. */
@@ -229,6 +231,11 @@ static void *wp_aead_dupctx(wp_AeadCtx* src)
     if (ok && src->keySet && (src->mode == EVP_CIPH_GCM_MODE) &&
             (wc_AesGcmSetKey(&dst->aes, src->key, (word32)src->keyLen) != 0)) {
         ok = 0;
+    }
+#endif
+#ifdef WP_AESGCM_FIPS_INDICATOR
+    if (ok) {
+        dst->shortIvKey = 0;
     }
 #endif
 #ifdef WP_HAVE_AESCCM
@@ -1212,13 +1219,17 @@ static int wp_aesgcm_iv_inc(wp_AeadCtx* ctx)
 }
 
 /* FIPS v7 runs GCM with an IV under 96 bits and marks the call not approved.
- * It keeps marking calls with that key until a new key is set. */
+ * It keeps marking calls with that key until a new key is set. Any other mark
+ * still fails. */
 static int wp_aesgcm_fips_rc(wp_AeadCtx* ctx, int rc)
 {
 #ifdef WP_AESGCM_FIPS_INDICATOR
-    if (rc == WC_FIPS_NOT_APPROVED) {
-        WOLFPROV_MSG(WP_LOG_COMP_AES, "AES-GCM call is not FIPS approved");
+    if ((rc == WC_FIPS_NOT_APPROVED) &&
+            ((ctx->ivLen < GCM_NONCE_MID_SZ) || ctx->shortIvKey)) {
+        WOLFPROV_MSG(WP_LOG_COMP_AES,
+            "AES-GCM IV under 96 bits is not FIPS approved");
         ctx->notApproved = 1;
+        ctx->shortIvKey = 1;
         rc = 0;
     }
 #else
@@ -1544,6 +1555,11 @@ static int wp_aesgcm_einit(wp_AeadCtx* ctx, const unsigned char *key,
                 ctx->ivLen = ivLen;
             }
         }
+#ifdef WP_AESGCM_FIPS_INDICATOR
+        if (key != NULL) {
+            ctx->shortIvKey = 0;
+        }
+#endif
         if ((ivLen == 0) && (key != NULL)) {
             rc = wc_AesGcmSetKey(aes, key, (word32)keyLen);
             if (rc != 0) {
@@ -1656,7 +1672,12 @@ static int wp_aesgcm_dinit(wp_AeadCtx *ctx, const unsigned char *key,
     }
 #ifdef WOLFSSL_AESGCM_STREAM
     if (ok && key != NULL) {
-        int rc = wc_AesGcmDecryptInit(aes, key, (word32)keyLen, iv, (word32)ivLen);
+        int rc;
+
+#ifdef WP_AESGCM_FIPS_INDICATOR
+        ctx->shortIvKey = 0;
+#endif
+        rc =wc_AesGcmDecryptInit(aes, key, (word32)keyLen, iv, (word32)ivLen);
         rc = wp_aesgcm_iv_rc(ctx, rc);
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesGcmDecryptInit", rc);
