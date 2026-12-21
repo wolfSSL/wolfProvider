@@ -11,6 +11,11 @@ truth for CI. The Jenkins jobs that build the `libwolfssl`,
 — they publish the artifacts to `ghcr.io/wolfssl/wolfprovider/debs:{fips,nonfips}`,
 which `_discover-versions.yml` then resolves on the fly.
 
+`curl.yml`, `net-snmp.yml` and `hostap.yml` also test one fixed package set,
+`fips_ref: FIPS-v7`: wolfSSL FIPS Ready (wolfCrypt FIPS v7) on OpenSSL 3.5.5,
+from `debs:fips-v7` and `debs:openssl-3.5.5-replace-default`. Each adds it
+with a matrix `include`.
+
 ## At a glance
 
 | Tier | Trigger | Wall time | Purpose |
@@ -184,7 +189,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 | `libeac3.yml` | OpenEAC (eID auth) | ePassport BAC/PACE + EAC3 chip auth |
 | `librelp.yml` | rsyslog RELP transport | TLS session resumption (the recent FIPS 5.9.1 regression site) |
 | `mosquitto.yml` | Eclipse Mosquitto MQTT broker + client lib | broker TLS + TLS-PSK tests (certificate auth, CRL, PSK publish and bridge) |
-| `net-snmp.yml` | Net-SNMP | SNMPv3 USM (HMAC-SHA + AES priv) |
+| `net-snmp.yml` | Net-SNMP | SNMPv3 USM (HMAC-SHA + AES priv), runs against `v5.9.3` + `v5.8` |
 | `qt5network5.yml` | Qt5 Network (QSslSocket) | Qt's TLS path through the wolfprov-backed libssl |
 | `systemd.yml` | systemd | journald-remote TLS, systemd-timesyncd NTS |
 
@@ -192,7 +197,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 
 | Workflow | Project | wolfProvider surface exercised |
 |----------|---------|-------------------------------|
-| `hostap.yml` | hostapd + wpa_supplicant | WPA2-PSK + EAP-TLS/TTLS/PEAP via UML kernel + hwsim VM. The heaviest job (~45 min). |
+| `hostap.yml` | hostapd + wpa_supplicant | WPA2-PSK, the CCMP/GCMP/BIP ciphers and EAP-TLS/TTLS/PEAP via UML kernel + hwsim VM. FIPS cells also run nine EAP-FAST PAC tests that the osp FIPS patch moves to GTC. The heaviest job (~45 min). |
 
 #### Internal validations + sweeps
 
