@@ -66,6 +66,56 @@ int test_aes_wrap_size_query(void *data)
     EVP_CIPHER_free(cipher);
     return err;
 }
+
+/* RFC 3394 section 4.1: 128-bit key data wrapped with a 128-bit KEK. */
+int test_aes_wrap_roundtrip(void *data)
+{
+    static const unsigned char kek[16] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+    };
+    static const unsigned char key[16] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
+    };
+    static const unsigned char expected[24] = {
+        0x1f, 0xa6, 0x8b, 0x0a, 0x81, 0x12, 0xb4, 0x47,
+        0xae, 0xf3, 0x4b, 0xd8, 0xfb, 0x5a, 0x7b, 0x82,
+        0x9d, 0x3e, 0x86, 0x23, 0x71, 0xd2, 0xcf, 0xe5
+    };
+    unsigned char wrapped[sizeof(expected)];
+    unsigned char unwrapped[sizeof(key)];
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(wpLibCtx, "AES-128-WRAP", NULL);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int err = (cipher == NULL) || (ctx == NULL);
+    int wrappedLen = 0;
+    int unwrappedLen = 0;
+
+    (void)data;
+
+    if (!err) {
+        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        err = EVP_CipherInit_ex(ctx, cipher, NULL, kek, NULL, 1) != 1;
+    }
+    if (!err) {
+        err = (EVP_CipherUpdate(ctx, wrapped, &wrappedLen, key, sizeof(key))
+            != 1) || (wrappedLen != (int)sizeof(expected)) ||
+            (memcmp(wrapped, expected, sizeof(expected)) != 0);
+    }
+    if (!err) {
+        EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+        err = EVP_CipherInit_ex(ctx, cipher, NULL, kek, NULL, 0) != 1;
+    }
+    if (!err) {
+        err = (EVP_CipherUpdate(ctx, unwrapped, &unwrappedLen, wrapped,
+            wrappedLen) != 1) || (unwrappedLen != (int)sizeof(key)) ||
+            (memcmp(unwrapped, key, sizeof(key)) != 0);
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return err;
+}
 #endif /* HAVE_AES_KEYWRAP */
 
 #if defined(WP_HAVE_DES3CBC) || defined(WP_HAVE_AESCBC) || \
