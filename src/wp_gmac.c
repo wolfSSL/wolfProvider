@@ -32,6 +32,18 @@
 
 #ifdef WP_HAVE_AESGCM
 
+/* FIPS v7 runs GMAC with an IV under 96 bits but marks it not approved. The
+ * mark is read back as the "fips-indicator" context parameter. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+    #define WP_GMAC_FIPS_INDICATOR
+    #ifdef OSSL_MAC_PARAM_FIPS_APPROVED_INDICATOR
+        #define WP_GMAC_PARAM_FIPS_IND OSSL_MAC_PARAM_FIPS_APPROVED_INDICATOR
+    #else
+        #define WP_GMAC_PARAM_FIPS_IND "fips-indicator"
+    #endif
+#endif
+
 /**
  * GMAC context structure when using wolfSSL for implementation.
  */
@@ -54,6 +66,12 @@ typedef struct wp_GmacCtx {
     unsigned char key[AES_256_KEY_SIZE];
     /** Length of private key in bytes. */
     size_t keyLen;
+#ifdef WP_GMAC_FIPS_INDICATOR
+    /** FIPS v7 marked the last MAC as not approved. */
+    unsigned int notApproved:1;
+    /** Key used with an IV under 96 bits; FIPS v7 marks it until reset. */
+    unsigned int shortIvKey:1;
+#endif
 } wp_GmacCtx;
 
 
@@ -140,6 +158,11 @@ static int wp_gmac_set_key(wp_GmacCtx* macCtx, const unsigned char *key,
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_GmacSetKey", rc);
                 ok = 0;
             }
+        #ifdef WP_GMAC_FIPS_INDICATOR
+            else {
+                macCtx->shortIvKey = 0;
+            }
+        #endif
         }
     }
 
@@ -269,6 +292,35 @@ static int wp_gmac_update(wp_GmacCtx* macCtx, const unsigned char* data,
     return ok;
 }
 
+#ifdef WP_GMAC_FIPS_INDICATOR
+/**
+ * Accept a MAC that the FIPS module completed as not approved.
+ *
+ * @param [in, out] macCtx  GMAC context object.
+ * @param [in]      rc      Return code of the MAC.
+ * @return  0 when the MAC was created.
+ * @return  The return code of the MAC otherwise.
+ */
+static int wp_gmac_fips_rc(wp_GmacCtx* macCtx, int rc)
+{
+    /* The module marks a key used with an IV under 96 bits until a new key
+     * is set. Any other mark is left to fail in the caller. */
+    if (rc == 0) {
+        macCtx->notApproved = 0;
+    }
+    else if ((rc == WC_FIPS_NOT_APPROVED) &&
+            ((macCtx->ivLen < GCM_NONCE_MID_SZ) || macCtx->shortIvKey)) {
+        WOLFPROV_MSG(WP_LOG_COMP_MAC,
+            "GMAC IV under 96 bits is not FIPS approved");
+        macCtx->notApproved = 1;
+        macCtx->shortIvKey = 1;
+        rc = 0;
+    }
+
+    return rc;
+}
+#endif
+
 /**
  * Finalize the MAC value.
  *
@@ -301,6 +353,9 @@ static int wp_gmac_final(wp_GmacCtx* macCtx, unsigned char* out, size_t* outl,
         /* One-shot API for creating GMAC. */
         rc = wc_GmacUpdate(&macCtx->gmac, macCtx->iv, (word32)macCtx->ivLen,
             macCtx->data, (word32)macCtx->dataLen, out, AES_BLOCK_SIZE);
+    #ifdef WP_GMAC_FIPS_INDICATOR
+        rc = wp_gmac_fips_rc(macCtx, rc);
+    #endif
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_GmacUpdate", rc);
             ok = 0;
@@ -355,6 +410,54 @@ static int wp_gmac_get_params(OSSL_PARAM params[])
     WOLFPROV_LEAVE(WP_LOG_COMP_MAC, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
 }
+
+#ifdef WP_GMAC_FIPS_INDICATOR
+/**
+ * Return the parameters that can be retrieved from the GMAC context.
+ *
+ * @param [in] macCtx   GMAC context object. Unused.
+ * @param [in] provCtx  Provider context object. Unused.
+ * @return  Array of parameters.
+ */
+static const OSSL_PARAM* wp_gmac_gettable_ctx_params(wp_GmacCtx* macCtx,
+    WOLFPROV_CTX* provCtx)
+{
+    static const OSSL_PARAM wp_gmac_ind_gettable_ctx_params[] = {
+        OSSL_PARAM_size_t(OSSL_MAC_PARAM_SIZE, NULL),
+        OSSL_PARAM_int(WP_GMAC_PARAM_FIPS_IND, NULL),
+        OSSL_PARAM_END
+    };
+    (void)macCtx;
+    (void)provCtx;
+    return wp_gmac_ind_gettable_ctx_params;
+}
+
+/**
+ * Get the GMAC context parameters, including the FIPS indicator.
+ *
+ * OpenSSL asks the context for the MAC size once this function exists.
+ *
+ * @param [in]      macCtx  GMAC context object.
+ * @param [in, out] params  Array of parameters and values.
+ * @return  1 on success.
+ * @return  0 on failure.
+ */
+static int wp_gmac_get_ctx_params(wp_GmacCtx* macCtx, OSSL_PARAM params[])
+{
+    int ok;
+    OSSL_PARAM* p;
+
+    ok = wp_gmac_get_params(params);
+    if (ok) {
+        p = OSSL_PARAM_locate(params, WP_GMAC_PARAM_FIPS_IND);
+        if ((p != NULL) && !OSSL_PARAM_set_int(p, !macCtx->notApproved)) {
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+#endif
 
 /**
  * Return the parameters that can be set.
@@ -550,6 +653,10 @@ const OSSL_DISPATCH wp_gmac_functions[] = {
     { OSSL_FUNC_MAC_FINAL,               (DFUNC)wp_gmac_final               },
     { OSSL_FUNC_MAC_GETTABLE_PARAMS,     (DFUNC)wp_gmac_gettable_params     },
     { OSSL_FUNC_MAC_GET_PARAMS,          (DFUNC)wp_gmac_get_params          },
+#ifdef WP_GMAC_FIPS_INDICATOR
+    { OSSL_FUNC_MAC_GETTABLE_CTX_PARAMS, (DFUNC)wp_gmac_gettable_ctx_params },
+    { OSSL_FUNC_MAC_GET_CTX_PARAMS,      (DFUNC)wp_gmac_get_ctx_params      },
+#endif
     { OSSL_FUNC_MAC_SETTABLE_CTX_PARAMS, (DFUNC)wp_gmac_settable_ctx_params },
     { OSSL_FUNC_MAC_SET_CTX_PARAMS,      (DFUNC)wp_gmac_set_ctx_params      },
     { 0, NULL }

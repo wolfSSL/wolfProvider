@@ -111,6 +111,150 @@ static int test_gmac_create_helper(unsigned char *in, int inSz,
     return ret;
 }
 
+/* A FIPS build takes the short IV only with the v7 indicator, and refuses it
+ * when built with WC_FIPS_AESGCM_NO_SHORT_NONCES. */
+#if !defined(HAVE_FIPS) || (FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS) && \
+    !defined(WC_FIPS_AESGCM_NO_SHORT_NONCES))
+#define TEST_GMAC_SHORT_IV
+
+#ifdef HAVE_FIPS
+#define TEST_GMAC_FIPS_INDICATOR
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_MAC_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_GMAC_PARAM_FIPS_IND OSSL_MAC_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_GMAC_PARAM_FIPS_IND "fips-indicator"
+#endif
+#endif
+
+/* One MAC on a reused context, with the indicator expected after it. */
+typedef struct GmacShortIvStep {
+    const char* msg;
+    int setKey;
+    int ivSz;
+    int indicator;
+} GmacShortIvStep;
+
+/* MAC with wolfProvider, then compare with OpenSSL and check the indicator. */
+static int test_gmac_short_iv_step(EVP_MAC_CTX* mctx,
+    const GmacShortIvStep* step)
+{
+    static unsigned char key[32] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    };
+    static unsigned char iv[12] = {
+        0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+        0xa8, 0xa9, 0xaa, 0xab
+    };
+    static unsigned char in[] = "I'm gonna break my rusty cage and run";
+    int err;
+    unsigned char exp[16];
+    int expLen = sizeof(exp);
+    unsigned char mac[16];
+    size_t macLen = 0;
+    OSSL_PARAM params[3];
+#ifdef TEST_GMAC_FIPS_INDICATOR
+    int indicator = -1;
+    OSSL_PARAM getParams[2];
+
+    getParams[0] = OSSL_PARAM_construct_int(TEST_GMAC_PARAM_FIPS_IND,
+        &indicator);
+    getParams[1] = OSSL_PARAM_construct_end();
+#endif
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_CIPHER,
+        (char*)"AES-256-GCM", 0);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_IV, iv,
+        step->ivSz);
+    params[2] = OSSL_PARAM_construct_end();
+
+    PRINT_MSG("GMAC %s", step->msg);
+    err = test_gmac_gen_mac(osslLibCtx, "AES-256-GCM", iv, step->ivSz, key,
+        sizeof(key), in, sizeof(in), exp, &expLen);
+    if (err == 0) {
+        err = EVP_MAC_init(mctx, step->setKey ? key : NULL,
+            step->setKey ? sizeof(key) : 0, params) != 1;
+    }
+    if (err == 0) {
+        err = EVP_MAC_update(mctx, in, sizeof(in)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_MAC_final(mctx, mac, &macLen, sizeof(mac)) != 1;
+    }
+    if ((err == 0) && ((macLen != (size_t)expLen) ||
+            (memcmp(mac, exp, macLen) != 0))) {
+        PRINT_MSG("generated mac and expected mac differ");
+        err = 1;
+    }
+#ifdef TEST_GMAC_FIPS_INDICATOR
+    if ((err == 0) && (EVP_MAC_CTX_get_params(mctx, getParams) != 1)) {
+        PRINT_MSG("GMAC FIPS indicator not readable");
+        err = 1;
+    }
+    if ((err == 0) && (indicator != step->indicator)) {
+        PRINT_MSG("GMAC FIPS indicator is %d", indicator);
+        err = 1;
+    }
+#endif
+
+    return err;
+}
+
+/*
+ * GMAC with an IV under 96 bits creates the same MAC as OpenSSL. FIPS v7 flags
+ * it, and the key until it is set again, as not approved.
+ */
+static int test_gmac_short_iv(void)
+{
+    static const GmacShortIvStep steps[] = {
+        { "96-bit IV reads as approved",                1, 12, 1 },
+        { "64-bit IV reads as not approved",            0,  8, 0 },
+        { "96-bit IV, same key, is still not approved", 0, 12, 0 },
+        { "96-bit IV, key set again, reads as approved", 1, 12, 1 }
+    };
+    static const GmacShortIvStep dupStep =
+        { "96-bit IV on a copy of a marked key",        0, 12, 0 };
+    int err = 0;
+    size_t i;
+    EVP_MAC* emac = NULL;
+    EVP_MAC_CTX* mctx = NULL;
+    EVP_MAC_CTX* dupCtx = NULL;
+
+    emac = EVP_MAC_fetch(wpLibCtx, "GMAC", NULL);
+    if (emac == NULL) {
+        err = 1;
+    }
+    if (err == 0) {
+        mctx = EVP_MAC_CTX_new(emac);
+        if (mctx == NULL) {
+            err = 1;
+        }
+    }
+    for (i = 0; (err == 0) && (i < (sizeof(steps) / sizeof(*steps))); i++) {
+        err = test_gmac_short_iv_step(mctx, &steps[i]);
+        /* The copy is made while the key is marked. */
+        if ((err == 0) && (i == 1)) {
+            dupCtx = EVP_MAC_CTX_dup(mctx);
+            if (dupCtx == NULL) {
+                err = 1;
+            }
+        }
+    }
+    if (err == 0) {
+        err = test_gmac_short_iv_step(dupCtx, &dupStep);
+    }
+
+    EVP_MAC_CTX_free(dupCtx);
+    EVP_MAC_CTX_free(mctx);
+    EVP_MAC_free(emac);
+    return err;
+}
+#endif
+
 int test_gmac_create(void *data)
 {
     int ret = 0;
@@ -153,6 +297,11 @@ int test_gmac_create(void *data)
         ret = test_gmac_create_helper(in, inSz, iv, ivSz, key, keySz,
             "AES-192-GCM");
     }
+#ifdef TEST_GMAC_SHORT_IV
+    if (ret == 0) {
+        ret = test_gmac_short_iv();
+    }
+#endif
 
     return ret;
 }
