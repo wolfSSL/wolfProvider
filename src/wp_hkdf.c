@@ -75,6 +75,18 @@
 /** Max size of the info data to HKDF. */
 #define WP_MAX_INFO_SIZE    1024
 
+/* FIPS v7 marks an expand that ran but is not approved. The mark is read back
+ * as the "fips-indicator" context parameter, named by OpenSSL from 3.4. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+    #define WP_HKDF_FIPS_INDICATOR
+    #ifdef OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+        #define WP_HKDF_PARAM_FIPS_IND OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+    #else
+        #define WP_HKDF_PARAM_FIPS_IND "fips-indicator"
+    #endif
+#endif
+
 /**
  * The HKDF context structure.
  * Includes everything for TLS 1.3 HKDF.
@@ -114,6 +126,12 @@ typedef struct wp_HkdfCtx {
     unsigned char* data;
     /** Size of data in bytes. */
     size_t dataLen;
+#ifdef WP_HKDF_FIPS_INDICATOR
+    /** Last derive succeeded as a FIPS approved operation. */
+    unsigned int approved:1;
+    /** An expand in this derive used an input key under 112 bits. */
+    unsigned int shortKey:1;
+#endif
 } wp_HkdfCtx;
 
 
@@ -221,6 +239,9 @@ static wp_HkdfCtx* wp_kdf_hkdf_dup(wp_HkdfCtx* src)
         dst->prefixLen = src->prefixLen;
         dst->labelLen = src->labelLen;
         dst->dataLen = src->dataLen;
+    #ifdef WP_HKDF_FIPS_INDICATOR
+        dst->approved = src->approved;
+    #endif
         XMEMCPY(dst->info, src->info, src->infoSz);
 
         if (ok && (src->key != NULL)) {
@@ -253,6 +274,31 @@ static wp_HkdfCtx* wp_kdf_hkdf_dup(wp_HkdfCtx* src)
     return dst;
 }
 
+#ifdef WP_HKDF_FIPS_INDICATOR
+/**
+ * Accept an expand that the FIPS module completed as not approved.
+ *
+ * @param [in, out] ctx    HKDF context object.
+ * @param [in]      rc     Return code of the expand.
+ * @param [in]      keySz  Size of the expand input key in bytes.
+ * @return  0 when the key was derived.
+ * @return  The return code of the expand otherwise.
+ */
+static int wp_hkdf_expand_rc(wp_HkdfCtx* ctx, int rc, size_t keySz)
+{
+    /* An input key under 112 bits is the expected indicator (SP 800-131A).
+     * Any other one is left to fail in the caller. */
+    if ((rc == WC_FIPS_NOT_APPROVED) && (keySz < HMAC_FIPS_MIN_KEY)) {
+        WOLFPROV_MSG(WP_LOG_COMP_HKDF,
+            "HKDF expand key under 112 bits is not FIPS approved");
+        ctx->shortKey = 1;
+        rc = 0;
+    }
+
+    return rc;
+}
+#endif
+
 /**
  * Derive a key using HKDF.
  *
@@ -270,6 +316,10 @@ static int wp_kdf_hkdf_derive(wp_HkdfCtx* ctx, unsigned char* key,
 
     WOLFPROV_ENTER(WP_LOG_COMP_HKDF, "wp_kdf_hkdf_derive");
 
+#ifdef WP_HKDF_FIPS_INDICATOR
+    ctx->approved = 0;
+    ctx->shortKey = 0;
+#endif
     if ((!WP_FITS_WORD32(keyLen)) || (!WP_FITS_WORD32(ctx->keySz)) ||
             (!WP_FITS_WORD32(ctx->saltSz)) || (!WP_FITS_WORD32(ctx->infoSz))) {
         return 0;
@@ -316,6 +366,9 @@ static int wp_kdf_hkdf_derive(wp_HkdfCtx* ctx, unsigned char* key,
             rc = wc_HKDF_Expand(ctx->mdType, ctx->key, (word32)ctx->keySz,
                 ctx->info, (word32)ctx->infoSz, key, (word32)keyLen);
             PRIVATE_KEY_LOCK();
+        #ifdef WP_HKDF_FIPS_INDICATOR
+            rc = wp_hkdf_expand_rc(ctx, rc, ctx->keySz);
+        #endif
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_HKDF_Expand", rc);
                 ok = 0;
@@ -336,6 +389,9 @@ static int wp_kdf_hkdf_derive(wp_HkdfCtx* ctx, unsigned char* key,
             break;
         }
     }
+#ifdef WP_HKDF_FIPS_INDICATOR
+    ctx->approved = ok && !ctx->shortKey;
+#endif
 
     WOLFPROV_LEAVE(WP_LOG_COMP_HKDF, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
@@ -476,6 +532,14 @@ static int wp_kdf_hkdf_get_ctx_params(wp_HkdfCtx* ctx, OSSL_PARAM params[])
             ok = 0;
         }
     }
+#ifdef WP_HKDF_FIPS_INDICATOR
+    if (ok) {
+        p = OSSL_PARAM_locate(params, WP_HKDF_PARAM_FIPS_IND);
+        if ((p != NULL) && !OSSL_PARAM_set_int(p, ctx->approved)) {
+            ok = 0;
+        }
+    }
+#endif
 
     WOLFPROV_LEAVE(WP_LOG_COMP_HKDF, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
@@ -582,6 +646,9 @@ static const OSSL_PARAM* wp_kdf_hkdf_gettable_ctx_params(wp_HkdfCtx* ctx,
      */
     static const OSSL_PARAM wp_kdf_hkdf_supported_gettable_ctx_params[] = {
         OSSL_PARAM_size_t(OSSL_KDF_PARAM_SIZE, NULL),
+    #ifdef WP_HKDF_FIPS_INDICATOR
+        OSSL_PARAM_int(WP_HKDF_PARAM_FIPS_IND, NULL),
+    #endif
         OSSL_PARAM_END
     };
     (void)ctx;
@@ -662,6 +729,9 @@ static int wp_tls13_hkdf_expand(wp_HkdfCtx* ctx, unsigned char* inKey,
         data, (word32)dataLen,
         ctx->mdType);
     PRIVATE_KEY_LOCK();
+#ifdef WP_HKDF_FIPS_INDICATOR
+    rc = wp_hkdf_expand_rc(ctx, rc, inKeyLen);
+#endif
     if (rc != 0) {
         WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG,
             "wc_Tls13_HKDF_Expand_Label", rc);
@@ -772,6 +842,9 @@ static int wp_kdf_tls1_3_derive(wp_HkdfCtx* ctx, unsigned char* key,
     WOLFPROV_MSG_DEBUG(WP_LOG_COMP_HKDF, "TLS1.3 KDF derive: keyLen=%zu, mode=%d",
         keyLen, ctx->mode);
 
+#ifdef WP_HKDF_FIPS_INDICATOR
+    ctx->shortKey = 0;
+#endif
     if (!wolfssl_prov_is_running()) {
         ok = 0;
     }
@@ -795,6 +868,9 @@ static int wp_kdf_tls1_3_derive(wp_HkdfCtx* ctx, unsigned char* key,
             ok = 0;
         }
     }
+#ifdef WP_HKDF_FIPS_INDICATOR
+    ctx->approved = ok && !ctx->shortKey;
+#endif
 
     WOLFPROV_LEAVE(WP_LOG_COMP_HKDF, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;

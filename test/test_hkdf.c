@@ -795,6 +795,211 @@ int test_hkdf_dup(void *data)
     return err;
 }
 
+/* FIPS before v6 refuses an expand input key under 112 bits. */
+#if defined(WP_HAVE_SHA256) && (!defined(HAVE_FIPS) || FIPS_VERSION_GE(6,0))
+#define TEST_HKDF_SHORT_KEY
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+#define TEST_HKDF_FIPS_INDICATOR
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_HKDF_PARAM_FIPS_IND OSSL_KDF_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_HKDF_PARAM_FIPS_IND "fips-indicator"
+#endif
+#endif
+
+/* One derive on a reused context, with the result and indicator expected. */
+typedef struct HkdfShortKeyStep {
+    const char* msg;
+    const char* mode;
+    size_t keyLen;
+    size_t saltLen;
+    size_t outLen;
+    int ok;
+    int indicator;
+} HkdfShortKeyStep;
+
+/* Derive as the step says. TLS13-KDF takes a prefix, label and data. */
+static int hkdf_short_key_derive(EVP_KDF_CTX* kctx,
+    const HkdfShortKeyStep* step, int tls13, unsigned char* out)
+{
+    static unsigned char secret[32] = {
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20
+    };
+    static unsigned char octet[32] = {
+        0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
+        0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb0,
+        0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8,
+        0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf, 0xc0
+    };
+    static unsigned char prefix[] = "tls13 ";
+    static unsigned char label[] = "derived";
+    char digest[] = "SHA256";
+    OSSL_PARAM params[8];
+    OSSL_PARAM* p = params;
+
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_MODE,
+        (char*)step->mode, 0);
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0);
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, secret,
+        step->keyLen);
+    if (step->saltLen > 0) {
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, octet,
+            step->saltLen);
+    }
+    if (tls13) {
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PREFIX, prefix,
+            sizeof(prefix) - 1);
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_LABEL, label,
+            sizeof(label) - 1);
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_DATA, octet,
+            sizeof(octet));
+    }
+    else {
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, octet,
+            sizeof(octet));
+    }
+    *p = OSSL_PARAM_construct_end();
+
+    return EVP_KDF_derive(kctx, out, step->outLen, params) > 0;
+}
+
+/* Derive with OpenSSL and wolfProvider, then compare result and indicator. */
+static int hkdf_short_key_step(EVP_KDF* oKdf, EVP_KDF_CTX* wCtx,
+    const HkdfShortKeyStep* step, int tls13)
+{
+    int err = 0;
+    int oOk = 0;
+    int wOk;
+    unsigned char oKey[32];
+    unsigned char wKey[32];
+    EVP_KDF_CTX* oCtx;
+#ifdef TEST_HKDF_FIPS_INDICATOR
+    int indicator = -1;
+    OSSL_PARAM getParams[2];
+
+    getParams[0] = OSSL_PARAM_construct_int(TEST_HKDF_PARAM_FIPS_IND,
+        &indicator);
+    getParams[1] = OSSL_PARAM_construct_end();
+#endif
+
+    PRINT_MSG("%s %s", tls13 ? "TLS13-KDF" : "HKDF", step->msg);
+    memset(oKey, 0, sizeof(oKey));
+    memset(wKey, 0, sizeof(wKey));
+
+    oCtx = EVP_KDF_CTX_new(oKdf);
+    if (oCtx == NULL) {
+        err = 1;
+    }
+    if (err == 0) {
+        oOk = hkdf_short_key_derive(oCtx, step, tls13, oKey);
+        wOk = hkdf_short_key_derive(wCtx, step, tls13, wKey);
+        if ((oOk != step->ok) || (wOk != step->ok)) {
+            PRINT_MSG("Derive result not as expected: OpenSSL %d, wolfSSL %d",
+                oOk, wOk);
+            err = 1;
+        }
+    }
+    if ((err == 0) && step->ok &&
+            (memcmp(oKey, wKey, step->outLen) != 0)) {
+        PRINT_MSG("Derived keys do not match");
+        err = 1;
+    }
+#ifdef TEST_HKDF_FIPS_INDICATOR
+    if ((err == 0) && (EVP_KDF_CTX_get_params(wCtx, getParams) != 1)) {
+        PRINT_MSG("FIPS indicator not readable");
+        err = 1;
+    }
+    if ((err == 0) && (indicator != step->indicator)) {
+        PRINT_MSG("FIPS indicator is %d", indicator);
+        err = 1;
+    }
+#endif
+
+    EVP_KDF_CTX_free(oCtx);
+    return err;
+}
+
+/* Run the steps of one KDF on a single wolfProvider context. */
+static int hkdf_short_key_steps(const char* name, int tls13,
+    const HkdfShortKeyStep* steps, size_t cnt)
+{
+    int err = 0;
+    size_t i;
+    EVP_KDF* oKdf = NULL;
+    EVP_KDF* wKdf = NULL;
+    EVP_KDF_CTX* wCtx = NULL;
+
+    oKdf = EVP_KDF_fetch(osslLibCtx, name, NULL);
+    wKdf = EVP_KDF_fetch(wpLibCtx, name, NULL);
+    if ((oKdf == NULL) || (wKdf == NULL)) {
+        err = 1;
+    }
+    if (err == 0) {
+        wCtx = EVP_KDF_CTX_new(wKdf);
+        if (wCtx == NULL) {
+            err = 1;
+        }
+    }
+    for (i = 0; (err == 0) && (i < cnt); i++) {
+        err = hkdf_short_key_step(oKdf, wCtx, &steps[i], tls13);
+    }
+
+    EVP_KDF_CTX_free(wCtx);
+    EVP_KDF_free(wKdf);
+    EVP_KDF_free(oKdf);
+    return err;
+}
+
+/*
+ * An expand with an input key under 112 bits derives the same key as OpenSSL.
+ * FIPS v7 flags it as not approved, which is not a failure.
+ */
+static int test_hkdf_short_key(void)
+{
+    static const HkdfShortKeyStep hkdfSteps[] = {
+        { "expand, 112-bit key reads as approved",
+            "EXPAND_ONLY",        14,  0, 32, 1, 1 },
+        { "expand, short key reads as not approved",
+            "EXPAND_ONLY",        13,  0, 32, 1, 0 },
+        { "expand, 112-bit key reads as approved again",
+            "EXPAND_ONLY",        14,  0, 32, 1, 1 },
+        { "refused derive reads as not approved",
+            "EXPAND_ONLY",        14,  0,  0, 0, 0 },
+        { "extract and expand, short key reads as approved",
+            "EXTRACT_AND_EXPAND", 13, 32, 32, 1, 1 }
+    };
+    static const HkdfShortKeyStep tls13Steps[] = {
+        { "expand, 256-bit key reads as approved",
+            "EXPAND_ONLY",  32,  0, 32, 1, 1 },
+        { "expand, short key reads as not approved",
+            "EXPAND_ONLY",  13,  0, 32, 1, 0 },
+        { "extract, 256-bit salt reads as approved",
+            "EXTRACT_ONLY", 32, 32, 32, 1, 1 },
+    #if OPENSSL_VERSION_NUMBER >= 0x30400000L
+        /* Older OpenSSL releases read a short salt as a full digest length. */
+        { "extract, short salt reads as not approved",
+            "EXTRACT_ONLY", 32, 13, 32, 1, 0 },
+    #endif
+    };
+    int err;
+
+    err = hkdf_short_key_steps("HKDF", 0, hkdfSteps,
+        sizeof(hkdfSteps) / sizeof(*hkdfSteps));
+    if (err == 0) {
+        err = hkdf_short_key_steps("TLS13-KDF", 1, tls13Steps,
+            sizeof(tls13Steps) / sizeof(*tls13Steps));
+    }
+
+    return err;
+}
+#endif
+
 int test_hkdf(void *data)
 {
     int err = 0;
@@ -835,6 +1040,11 @@ int test_hkdf(void *data)
     if (err == 0) {
         err = test_hkdf_extract_only_bad_len(wpLibCtx);
     }
+#ifdef TEST_HKDF_SHORT_KEY
+    if (err == 0) {
+        err = test_hkdf_short_key();
+    }
+#endif
 
     return err;
 }
