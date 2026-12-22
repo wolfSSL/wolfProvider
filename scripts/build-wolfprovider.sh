@@ -18,7 +18,7 @@ show_help() {
   echo "  --enable-fips              Build wolfProvider with a cloned FIPS bundle. Use with --fips-check to specify tag (default: v5.2.4)"
   echo "  --fips-bundle=DIR          Build wolfProvider with a directory containing a wolfSSL FIPS bundle. Use with --fips-check to specify tag"
   echo "  --fips-check=TAG           Choose a FIPS tag (v5.2.1, v5.2.4, linuxv5.2.1, v6.0.0, v7.0.0, ready, etc). Automatically determines configure option"
-  echo "                             'ready' follows the bundle: FIPS v7 up to bundle 5.9.1, v8 from 5.9.2 on. Fetch bundles with scripts/fetch-fips-ready.sh"
+  echo "                             'ready' follows the bundle: FIPS v7, except bundle 5.9.2 which is v8. Fetch bundles with scripts/fetch-fips-ready.sh"
   echo "  --debian                   Build a Debian package"
   echo "  --debian --enable-fips     Build a Debian package with FIPS support"
   echo "  --quicktest                Disable some tests for a faster testing suite"
@@ -237,11 +237,23 @@ if [ "$WOLFPROV_MLKEM" = "1" ] || [ "$WOLFPROV_MLDSA" = "1" ] || \
     WOLFPROV_PQC=1
 fi
 
-if { [ "$WOLFSSL_ISFIPS" = "1" ] || [ -n "$WOLFSSL_FIPS_BUNDLE" ]; } &&
-        { [ "$WOLFPROV_PQC" = "1" ] || [ "$WOLFPROV_LMS" = "1" ]; }; then
-    echo "ERROR: PQC is not supported by the selected validated FIPS module."
-    echo "       Enable it only after the module-specific CAST integration is available."
-    exit 1
+if [ "$WOLFSSL_ISFIPS" = "1" ] || [ -n "$WOLFSSL_FIPS_BUNDLE" ]; then
+    if [ "$WOLFPROV_SLHDSA" = "1" ] || [ "$WOLFPROV_LMS" = "1" ]; then
+        echo "ERROR: SLH-DSA and LMS are not supported in FIPS builds."
+        echo "       Use --enable-mlkem and/or --enable-mldsa with a FIPS v7 or FIPS Ready module."
+        exit 1
+    fi
+    # ML-KEM and ML-DSA entered the FIPS boundary with v7 (FIPS Ready 5.9.2+).
+    case "$WOLFSSL_FIPS_CHECK_TAG" in
+        ready|v[7-9]*|v[1-9][0-9]*|linuxv[7-9]*|linuxv[1-9][0-9]*)
+            ;;
+        *)
+            if [ "$WOLFPROV_PQC" = "1" ]; then
+                echo "ERROR: ML-KEM and ML-DSA need a FIPS v7 or FIPS Ready module (got --fips-check=${WOLFSSL_FIPS_CHECK_TAG:-v5.2.4})."
+                exit 1
+            fi
+            ;;
+    esac
 fi
 
 # The Debian package path builds against the distribution OpenSSL (bookworm

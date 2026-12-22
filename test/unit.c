@@ -41,6 +41,30 @@ const char *wpUnitProviderDir = ".libs";
 const char *wpUnitProviderName = NULL;
 #endif
 
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+void test_gate_wait(TEST_GATE* gate)
+{
+    pthread_mutex_lock(&gate->lock);
+    gate->waiting++;
+    pthread_cond_broadcast(&gate->cond);
+    while (!gate->open) {
+        pthread_cond_wait(&gate->cond, &gate->lock);
+    }
+    pthread_mutex_unlock(&gate->lock);
+}
+
+void test_gate_open(TEST_GATE* gate, int count)
+{
+    pthread_mutex_lock(&gate->lock);
+    while (gate->waiting < count) {
+        pthread_cond_wait(&gate->cond, &gate->lock);
+    }
+    gate->open = 1;
+    pthread_cond_broadcast(&gate->cond);
+    pthread_mutex_unlock(&gate->lock);
+}
+#endif
+
 #ifdef WOLFPROV_DEBUG
 void print_buffer(const char *desc, const unsigned char *buffer, size_t len)
 {
@@ -685,6 +709,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mlx_dup, NULL),
     TEST_DECL(test_mlx_match, NULL),
     TEST_DECL(test_mlkem_concurrent_ops, NULL),
+    TEST_DECL(test_mlkem_concurrent_first_use, NULL),
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -712,6 +737,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mldsa_encoder_import_object, NULL),
     TEST_DECL(test_mldsa_cross_provider_raw, NULL),
     TEST_DECL(test_mldsa_concurrent_ops, NULL),
+    TEST_DECL(test_mldsa_concurrent_first_use, NULL),
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

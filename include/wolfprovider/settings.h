@@ -282,6 +282,12 @@
     #define WP_HAVE_ML_DSA_65
     #define WP_HAVE_ML_DSA_87
 #endif
+/* ML-KEM and ML-DSA entered the FIPS boundary, with their CASTs, in v7. */
+#if defined(HAVE_FIPS) && \
+    (defined(WP_HAVE_MLKEM) || defined(WP_HAVE_MLDSA)) && \
+    !(defined(HAVE_FIPS_VERSION_MAJOR) && HAVE_FIPS_VERSION_MAJOR >= 7)
+    #error "ML-KEM and ML-DSA in a FIPS build need a FIPS v7 or FIPS Ready module."
+#endif
 #if defined(WOLFPROV_HAVE_SLHDSA) && defined(WOLFSSL_HAVE_SLHDSA) && \
     defined(WP_SLHDSA_HEADER) && defined(WP_WOLFSSL_PQC_CAPABLE) && \
     (OPENSSL_VERSION_NUMBER >= 0x30600000L)

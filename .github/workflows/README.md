@@ -30,7 +30,7 @@ ready_for_review) and on every push to `master`, `main`, or
 | `simple.yml` | Builds wolfProvider against the matrix of supported wolfSSL + OpenSSL refs and runs `make check`. The baseline "did anything obvious break" check. |
 | `smoke-test.yml` | Minimal end-to-end: build, load the provider into stock OpenSSL, run `openssl list -providers` and a handful of `openssl` subcommands. Catches link-time and provider-registration regressions. |
 | `cmdline.yml` | Runs `scripts/cmd_test/do-cmd-tests.sh` — exercises every `openssl` CLI verb (genrsa, pkeyutl, enc, dgst, …) through wolfProvider. |
-| `fips-ready.yml` | Pulls FIPS Ready bundles from ghcr (`ghcr.io/<owner>/wolfprovider/fips-ready:<ver>`, published by `nightly-fips-ready.yml`) and builds wolfSSL with `--enable-fips=ready` against each. Matrix resolved at run time from `_discover-versions.yml`'s `fips_ready_pr_array` (opt-in via `resolve_fips`, listed from ghcr tags): the back-compat anchors plus the newest bundle. The resolved FIPS module version (`ready` is v7 through 5.9.1, v8 from 5.9.2 on) is read from `HAVE_FIPS_VERSION_MAJOR` at build time and shown in the job summary. |
+| `fips-ready.yml` | Pulls FIPS Ready bundles from ghcr (`ghcr.io/<owner>/wolfprovider/fips-ready:<ver>`, published by `nightly-fips-ready.yml`) and builds wolfSSL with `--enable-fips=ready` against each. Matrix resolved at run time from `_discover-versions.yml`'s `fips_ready_pr_array` (opt-in via `resolve_fips`, listed from ghcr tags): the back-compat anchors plus the newest bundle. The resolved FIPS module version (`ready` is v7, except in 5.9.2 where it is v8) is read from `HAVE_FIPS_VERSION_MAJOR` at build time and shown in the job summary. The newest bundle also gets a `PQC` leg built with `--enable-mlkem --enable-mldsa`, which adds the PQC unit tests (one fresh process each) and `pqc_interop.test`. |
 | `seed-src.yml` | Builds with `--enable-seed-src` (entropy seed source variant) and `-DWP_TEST_SECCOMP_SANDBOX`, then runs the unit tests including the OpenSSH fork+seccomp-sandbox regression suite. |
 | `multi-compiler.yml` | Cross-compiler sweep: gcc-9 through gcc-14 and clang-12 through latest. Catches toolchain-specific warnings / UB. |
 | `musl.yml` | Builds on Alpine (musl libc), standard and replace-default, against the latest OpenSSL and 3.0.17. Runs the unit tests, the cmd tests with and without `WOLFPROV_FORCE_FAIL`, and loads the replace-default build with no OpenSSL config (OpenSSL's fallback provider path). glibc reports some lock misuse that musl turns into a hang, so this is the only job that catches those. Runs nightly and on PRs labeled `ci:musl` or `ci:all`. |
@@ -63,7 +63,10 @@ in our unit tests.
 `nightly-fips-ready.yml` rides along out-of-wave, running the same steps
 as `fips-ready.yml` over `fips_ready_all_array`: every FIPS Ready bundle
 in ghcr at or above the 5.8.2 floor, restoring the versions the PR set
-leaves out. It also carries the `publish_fips_ready` job, the only place
+leaves out. Every bundle from 5.9.2 on, the first whose FIPS module carries
+ML-KEM and ML-DSA, gets a second `PQC` leg built with
+`--enable-mlkem --enable-mldsa` (`fips_ready_pqc_include`), and the run fails
+if that list resolves empty. It also carries the `publish_fips_ready` job, the only place
 that touches wolfssl.com: it mirrors any newly hosted bundle into
 `ghcr.io/wolfssl/wolfprovider/fips-ready` (skipping ones already there),
 so new releases join every FIPS workflow automatically with no PR to
@@ -201,7 +204,7 @@ exercised, with and without `WOLFPROV_FORCE_FAIL=1`.
 | `debian-package.yml` | End-to-end check: builds the wolfprov `.deb`s and confirms they install cleanly on a fresh container and the provider loads. |
 | `openssl-version.yml` | Sweeps every upstream `openssl-3.X.Y` release tag — catches breakage from OpenSSL point releases before they hit our matrix defaults. |
 | `static-analysis.yml` | cppcheck, clang scan-build, Facebook Infer. Heavy enough that it lives in the nightly fan-out rather than per-PR. |
-| `nightly-fips-ready.yml` | Builds and tests every resolved FIPS Ready bundle — the nightly superset of the per-PR `fips-ready.yml` gate. Toggle on a PR with `ci:fips-ready`. |
+| `nightly-fips-ready.yml` | Builds and tests every resolved FIPS Ready bundle, the nightly superset of the per-PR `fips-ready.yml` gate, including a `PQC` leg (ML-KEM and ML-DSA) for every bundle from 5.9.2 on. Toggle on a PR with `ci:fips-ready`. |
 
 Sanitizers (ASan+UBSan, TSan) run on every PR/push — see the PR table
 above. They're fast enough with caching to gate merges, so they don't

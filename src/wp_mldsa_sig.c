@@ -474,24 +474,30 @@ static int wp_mldsa_sign(wp_MlDsaSigCtx* ctx, unsigned char* sig,
         if (ok && ctx->mu) {
             /* External-mu mode: only a seeded signer exists; the message is
              * the 64-byte mu. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_SignMuWithSeed(key, sig, &outLen, m,
                 (word32)msgLen, rnd);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
         }
         else if (ok && useSeed) {
             /* FIPS 204 sec 5.2 pure ML-DSA, fixed randomizer. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_SignCtxWithSeed(key, ctx->context,
                 (byte)ctx->contextLen, sig, &outLen, m, (word32)msgLen, rnd);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
         }
         else if (ok) {
             /* FIPS 204 sec 5.2 pure ML-DSA; wolfSSL generates the randomizer. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_SignCtx(key, ctx->context, (byte)ctx->contextLen,
                 sig, &outLen, m, (word32)msgLen, &ctx->rng);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -624,7 +630,9 @@ static int wp_mldsa_get_tr(wp_MlDsaSigCtx* ctx, unsigned char* tr)
             }
             if (ok) {
                 bufLen = MLDSA_MAX_KEY_SIZE;
+                PRIVATE_KEY_UNLOCK();
                 rc = wc_MlDsaKey_ExportPrivRaw(key, buf, &bufLen);
+                PRIVATE_KEY_LOCK();
                 if (rc != 0) {
                     ok = 0;
                 }
@@ -748,8 +756,10 @@ static int wp_mldsa_stream_sign_final(wp_MlDsaSigCtx* ctx, unsigned char* sig,
             ok = 0;
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_SignMuWithSeed(key, sig, &outLen, mu, MLDSA_MU_SZ,
                 rnd);
+            PRIVATE_KEY_LOCK();
             wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
             if (rc != 0) {
                 ok = 0;
@@ -901,6 +911,7 @@ static int wp_mldsa_sign_prehash(wp_MlDsaSigCtx* ctx, unsigned char* sig,
             ok = 0;
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             if (useSeed) {
                 rc = wc_MlDsaKey_SignCtxHashWithSeed(key, ctx->context,
                     (byte)ctx->contextLen, sig, &outLen, digest,
@@ -911,6 +922,7 @@ static int wp_mldsa_sign_prehash(wp_MlDsaSigCtx* ctx, unsigned char* sig,
                     (byte)ctx->contextLen, sig, &outLen, digest,
                     (word32)digestLen, (int)ctx->hashType, &ctx->rng);
             }
+            PRIVATE_KEY_LOCK();
             wp_unlock(wp_mldsa_get_mutex(ctx->mldsa));
             if (rc != 0) {
                 ok = 0;

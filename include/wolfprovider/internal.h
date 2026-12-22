@@ -209,7 +209,10 @@ void wp_provctx_unlock_rng(WOLFPROV_CTX* provCtx);
 #define WP_CAST_ALGO_ECDSA  4
 #define WP_CAST_ALGO_ECDH   5
 #define WP_CAST_ALGO_DH     6
-#define WP_CAST_ALGO_COUNT  7
+#define WP_CAST_ALGO_MLKEM  7
+#define WP_CAST_ALGO_MLDSA  8
+#define WP_CAST_ALGO_SHAKE  9
+#define WP_CAST_ALGO_COUNT  10
 
 int wp_init_cast_mutexes(void);
 

@@ -33,7 +33,9 @@
 #ifdef WP_HAVE_MLKEM
 
 #include <wolfssl/wolfcrypt/wc_mlkem.h>
+#ifdef WP_HAVE_X25519
 #include <wolfssl/wolfcrypt/curve25519.h>
+#endif
 #include <wolfssl/wolfcrypt/ecc.h>
 
 /** Supported selections (key parts) in this key manager. */
@@ -50,6 +52,7 @@
  *
  * Matches OpenSSL's hybrid_vtable so the concatenated key_share interoperates.
  */
+#ifdef WP_HAVE_X25519
 static const wp_MlxData mlxX25519Mlkem768Data = {
     WP_MLX_CLASSICAL_X25519,
     0,
@@ -64,6 +67,7 @@ static const wp_MlxData mlxX25519Mlkem768Data = {
     192,
     "X25519MLKEM768"
 };
+#endif
 
 static const wp_MlxData mlxSecP256r1Mlkem768Data = {
     WP_MLX_CLASSICAL_ECC,
@@ -103,7 +107,9 @@ struct wp_Mlx {
     MlKemKey mlkem;
     /** Classical key (X25519 or ECC, selected by variant). */
     union {
+    #ifdef WP_HAVE_X25519
         curve25519_key x25519;
+    #endif
         ecc_key ecc;
     } classical;
     /** Per-group variant data. */
@@ -233,10 +239,13 @@ static int wp_mlx_classical_init(wp_Mlx* mlx)
 {
     int rc;
 
+#ifdef WP_HAVE_X25519
     if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
         rc = wc_curve25519_init(&mlx->classical.x25519);
     }
-    else {
+    else
+#endif
+    {
         rc = wc_ecc_init(&mlx->classical.ecc);
     }
     if (rc == 0) {
@@ -253,10 +262,13 @@ static int wp_mlx_classical_init(wp_Mlx* mlx)
 static void wp_mlx_classical_free(wp_Mlx* mlx)
 {
     if (mlx->classicalInit) {
+    #ifdef WP_HAVE_X25519
         if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
             wc_curve25519_free(&mlx->classical.x25519);
         }
-        else {
+        else
+    #endif
+        {
             wc_ecc_free(&mlx->classical.ecc);
         }
         mlx->classicalInit = 0;
@@ -302,6 +314,16 @@ static wp_Mlx* wp_mlx_new(WOLFPROV_CTX* provCtx, const wp_MlxData* data)
     wp_Mlx* mlx = NULL;
 
     if (wolfssl_prov_is_running() && (data != NULL)) {
+        /* Run the FIPS self tests of both halves once, under their locks,
+         * before wolfCrypt can start them lazily in several threads at once. */
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_MLKEM);
+    #ifdef WP_HAVE_ECDSA
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_ECDSA);
+    #endif
+    #ifdef WP_HAVE_ECDH
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_ECDH);
+    #endif
+
         mlx = (wp_Mlx*)OPENSSL_zalloc(sizeof(*mlx));
     }
     if (mlx != NULL) {
@@ -392,11 +414,14 @@ static int wp_mlx_classical_export_pub(wp_Mlx* mlx, unsigned char* out,
 {
     int rc;
 
+#ifdef WP_HAVE_X25519
     if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
         rc = wc_curve25519_export_public_ex(&mlx->classical.x25519, out, len,
             EC25519_LITTLE_ENDIAN);
     }
-    else {
+    else
+#endif
+    {
         rc = wc_ecc_export_x963(&mlx->classical.ecc, out, len);
     }
     return rc;
@@ -415,11 +440,14 @@ static int wp_mlx_classical_import_pub(wp_Mlx* mlx, const unsigned char* in,
 {
     int rc;
 
+#ifdef WP_HAVE_X25519
     if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
         rc = wc_curve25519_import_public_ex(in, len, &mlx->classical.x25519,
             EC25519_LITTLE_ENDIAN);
     }
-    else {
+    else
+#endif
+    {
         rc = wc_ecc_import_x963(in, len, &mlx->classical.ecc);
     }
     return rc;
@@ -438,11 +466,14 @@ static int wp_mlx_classical_export_priv(wp_Mlx* mlx, unsigned char* out,
 {
     int rc;
 
+#ifdef WP_HAVE_X25519
     if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
         rc = wc_curve25519_export_private_raw_ex(&mlx->classical.x25519, out,
             len, EC25519_LITTLE_ENDIAN);
     }
-    else {
+    else
+#endif
+    {
         rc = wc_ecc_export_private_only(&mlx->classical.ecc, out, len);
     }
     return rc;
@@ -497,11 +528,13 @@ static int wp_mlx_read_priv(const wp_Mlx* mlx, unsigned char* mlkemOut,
     int rc = BAD_MUTEX_E;
 
     if (wp_lock(wp_mlx_get_mutex(key)) == 1) {
+        PRIVATE_KEY_UNLOCK();
         rc = wc_MlKemKey_EncodePrivateKey(&key->mlkem, mlkemOut,
             key->data->mlkemPrivSize);
         if (rc == 0) {
             rc = wp_mlx_classical_export_priv(key, classicalOut, classicalLen);
         }
+        PRIVATE_KEY_LOCK();
         wp_unlock(wp_mlx_get_mutex(key));
     }
     return rc;
@@ -586,22 +619,30 @@ static wp_Mlx* wp_mlx_dup(const wp_Mlx* src, int selection)
             }
         }
         if (ok) {
+            /* FIPS Ready 5.9.2 locks private key import as well as export. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlKemKey_DecodePrivateKey(&dst->mlkem, mPrivBuf, len);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
         }
         if (ok) {
+        #ifdef WP_HAVE_X25519
             if (src->data->classicalType == WP_MLX_CLASSICAL_X25519) {
                 rc = wc_curve25519_import_private_ex(cPrivBuf, cLen,
                     &dst->classical.x25519, EC25519_LITTLE_ENDIAN);
             }
-            else {
+            else
+        #endif
+            {
+                PRIVATE_KEY_UNLOCK();
                 rc = wc_ecc_import_private_key_ex(cPrivBuf, cLen, NULL, 0,
                     &dst->classical.ecc, src->data->curveId);
                 if (rc == 0) {
                     rc = wc_ecc_make_pub(&dst->classical.ecc, NULL);
                 }
+                PRIVATE_KEY_LOCK();
             }
             if (rc != 0) {
                 ok = 0;
@@ -788,18 +829,24 @@ static int wp_mlx_load_keys(wp_Mlx* mlx, const unsigned char* pub,
     if (priv != NULL) {
         mlkemOff = (size_t)slot * mlx->data->classicalPrivSize;
         classicalOff = (size_t)(1 - slot) * mlx->data->mlkemPrivSize;
+        PRIVATE_KEY_UNLOCK();
         rc = wc_MlKemKey_DecodePrivateKey(&mlx->mlkem, priv + mlkemOff,
             mlx->data->mlkemPrivSize);
+        PRIVATE_KEY_LOCK();
         if (rc != 0) {
             ok = 0;
         }
         if (ok) {
+        #ifdef WP_HAVE_X25519
             if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
                 rc = wc_curve25519_import_private_ex(priv + classicalOff,
                     mlx->data->classicalPrivSize, &mlx->classical.x25519,
                     EC25519_LITTLE_ENDIAN);
             }
-            else {
+            else
+        #endif
+            {
+                PRIVATE_KEY_UNLOCK();
                 rc = wc_ecc_import_private_key_ex(priv + classicalOff,
                     mlx->data->classicalPrivSize, NULL, 0, &mlx->classical.ecc,
                     mlx->data->curveId);
@@ -810,6 +857,7 @@ static int wp_mlx_load_keys(wp_Mlx* mlx, const unsigned char* pub,
                      * export, so it needs no equivalent step). */
                     rc = wc_ecc_make_pub(&mlx->classical.ecc, NULL);
                 }
+                PRIVATE_KEY_LOCK();
             }
             if (rc != 0) {
                 ok = 0;
@@ -1296,11 +1344,14 @@ static int wp_mlx_classical_make_key(wp_Mlx* mlx, WC_RNG* rng)
 {
     int rc;
 
+#ifdef WP_HAVE_X25519
     if (mlx->data->classicalType == WP_MLX_CLASSICAL_X25519) {
         rc = wc_curve25519_make_key(rng, CURVE25519_KEYSIZE,
             &mlx->classical.x25519);
     }
-    else {
+    else
+#endif
+    {
         rc = wc_ecc_make_key_ex(rng, 0, &mlx->classical.ecc,
             mlx->data->curveId);
         if (rc == 0) {
@@ -1378,11 +1429,13 @@ static const OSSL_PARAM* wp_mlx_gen_settable_params(wp_MlxGenCtx* ctx,
 
 /* Map each hybrid key type to its KEM operation name so OpenSSL fetches the
  * matching KEM implementation without relying on fallback lookup. */
+#ifdef WP_HAVE_X25519
 static const char* wp_mlx_x25519_query_operation_name(int op)
 {
     (void)op;
     return WP_NAMES_X25519MLKEM768;
 }
+#endif
 
 static const char* wp_mlx_p256_query_operation_name(int op)
 {
@@ -1398,10 +1451,12 @@ static const char* wp_mlx_p384_query_operation_name(int op)
 
 /* Per-group new() and gen_init() trampolines. */
 
+#ifdef WP_HAVE_X25519
 static wp_Mlx* wp_mlx_x25519_new(WOLFPROV_CTX* provCtx)
 {
     return wp_mlx_new(provCtx, &mlxX25519Mlkem768Data);
 }
+#endif
 
 static wp_Mlx* wp_mlx_p256_new(WOLFPROV_CTX* provCtx)
 {
@@ -1413,12 +1468,14 @@ static wp_Mlx* wp_mlx_p384_new(WOLFPROV_CTX* provCtx)
     return wp_mlx_new(provCtx, &mlxSecP384r1Mlkem1024Data);
 }
 
+#ifdef WP_HAVE_X25519
 static wp_MlxGenCtx* wp_mlx_x25519_gen_init(WOLFPROV_CTX* provCtx,
     int selection, const OSSL_PARAM params[])
 {
     return wp_mlx_gen_init_base(provCtx, selection, params,
         &mlxX25519Mlkem768Data);
 }
+#endif
 
 static wp_MlxGenCtx* wp_mlx_p256_gen_init(WOLFPROV_CTX* provCtx,
     int selection, const OSSL_PARAM params[])
@@ -1465,7 +1522,9 @@ const OSSL_DISPATCH wp_mlx_##alg##_keymgmt_functions[] = {                     \
     { 0, NULL }                                                                \
 };
 
+#ifdef WP_HAVE_X25519
 IMPLEMENT_MLX_KEYMGMT_DISPATCH(x25519)
+#endif
 IMPLEMENT_MLX_KEYMGMT_DISPATCH(p256)
 IMPLEMENT_MLX_KEYMGMT_DISPATCH(p384)
 

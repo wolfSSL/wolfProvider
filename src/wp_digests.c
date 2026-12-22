@@ -33,6 +33,12 @@
  */
 #define WP_DIGEST_FLAG_ALGID_ABSENT    0x0002
 
+/* FIPS modules gate the plain digests on the HMAC self tests. */
+#ifdef WP_HAVE_HMAC
+    #define WP_CHECK_FIPS_DIGEST() WP_CHECK_FIPS_ALGO(WP_CAST_ALGO_HMAC)
+#else
+    #define WP_CHECK_FIPS_DIGEST() do { } while (0)
+#endif
 
 /** Implement a function for algorithm that gets the parameters. */
 #define IMPLEMENT_DIGEST_GET_PARAM(name, blkSize, dgstSize, flags)             \
@@ -126,6 +132,9 @@ static int name##_init(CTX* ctx, const OSSL_PARAM params[])                    \
     WOLFPROV_ENTER(WP_LOG_COMP_DIGEST, #name "_init");                             \
     if (!wolfssl_prov_is_running()) {                                          \
         ok = 0;                                                                \
+    }                                                                          \
+    if (ok) {                                                                  \
+        WP_CHECK_FIPS_DIGEST();                                                \
     }                                                                          \
     if (ok) {                                                                  \
         int rc = init(ctx, NULL, -1);                                          \
@@ -684,6 +693,10 @@ static int name##_init(CTX* ctx, const OSSL_PARAM params[])                    \
     WOLFPROV_ENTER(WP_LOG_COMP_DIGEST, #name "_init");                             \
     if (!wolfssl_prov_is_running()) {                                          \
         ok = 0;                                                                \
+    }                                                                          \
+    if (ok) {                                                                  \
+        WP_CHECK_FIPS_DIGEST();                                                \
+        WP_CHECK_FIPS_ALGO(WP_CAST_ALGO_SHAKE);                                \
     }                                                                          \
     if (ok) {                                                                  \
         int rc = init(&ctx->obj, NULL, -1);                                    \
