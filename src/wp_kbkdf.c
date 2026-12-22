@@ -380,61 +380,6 @@ static const OSSL_PARAM* wp_kdf_kbkdf_gettable_ctx_params(wp_KbkdfCtx* ctx,
     return wp_kbkdf_supported_gettable_ctx_params;
 }
 
-#ifdef WP_HAVE_HMAC
-/* Must be large enough for the HMAC block size of every supported hash.
- * SHA3-224 has the largest HMAC block size of any currently supported
- * digest at 144 bytes. */
-#define WP_MAX_HASH_BLOCK_SIZE 144
-
-static int wp_kbkdf_init_hmac(wp_KbkdfCtx* ctx, unsigned char* key,
-    size_t keyLen)
-{
-    int ok = 1;
-    int rc = 0;
-    unsigned char localKey[WP_MAX_HASH_BLOCK_SIZE];
-    word32 localKeyLen = 0;
-    word32 blockSize = wc_HashGetBlockSize(ctx->hashType);
-
-    WOLFPROV_ENTER(WP_LOG_COMP_KDF, "wp_kbkdf_init_hmac");
-
-    if (blockSize > sizeof(localKey) || keyLen > sizeof(localKey)) {
-        ok = 0;
-    }
-
-    if (ok && keyLen < blockSize) {
-        /* wolfSSL FIPS needs a key that is at least block size in length with
-         * the unused parts zeroed out.
-         */
-        XMEMSET(localKey + keyLen, 0, blockSize - keyLen);
-        localKeyLen = blockSize;
-    }
-    else if (ok) {
-        localKeyLen = (word32)keyLen;
-    }
-
-    if (localKeyLen > sizeof(localKey)) {
-        ok = 0;
-    }
-
-    if (ok) {
-        XMEMCPY(localKey, key, keyLen);
-        rc = wc_HmacSetKey(&ctx->hmacCtx, ctx->hashType, localKey,
-            localKeyLen);
-        if (rc != 0) {
-            WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_HmacSetKey", rc);
-            ok = 0;
-        }
-    }
-
-    /* localKey holds a copy of the secret KDF key. */
-    OPENSSL_cleanse(localKey, sizeof(localKey));
-
-    WOLFPROV_LEAVE(WP_LOG_COMP_KDF, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
-    /* Use rc style return */
-    return (ok == 1) ? 0 : -1;
-}
-#endif /* ifdef WP_HAVE_HMAC */
-
 static int wp_kbkdf_init_mac(wp_KbkdfCtx* ctx, unsigned char* key,
     size_t keyLen)
 {
@@ -450,7 +395,12 @@ static int wp_kbkdf_init_mac(wp_KbkdfCtx* ctx, unsigned char* key,
     switch(ctx->mac) {
 #ifdef WP_HAVE_HMAC
         case WP_MAC_TYPE_HMAC:
-            rc = wp_kbkdf_init_hmac(ctx, key, keyLen);
+            rc = wc_HmacSetKey(&ctx->hmacCtx, ctx->hashType, key,
+                (word32)keyLen);
+            if (rc != 0) {
+                WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_HmacSetKey", rc);
+                wc_HmacFree(&ctx->hmacCtx);
+            }
             break;
 #endif
 #ifdef WP_HAVE_CMAC

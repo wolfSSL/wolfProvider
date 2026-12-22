@@ -22,6 +22,7 @@
 #include <openssl/kdf.h>
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
+#include <openssl/err.h>
 
 #include <wolfprovider/alg_funcs.h>
 #include <wolfprovider/internal.h>
@@ -215,12 +216,10 @@ static int test_kbkdf_counter_explicit_compare(OSSL_LIB_CTX* osslCtx,
     return err;
 }
 
-static int test_kbkdf_hmac_ex(OSSL_LIB_CTX* libctx, const unsigned char* key,
+static int test_kbkdf_hmac_derive(EVP_KDF_CTX* kctx, const unsigned char* key,
     size_t keyLen, const char* digest, unsigned char* out, size_t outLen)
 {
     int err = 0;
-    EVP_KDF *kdf = NULL;
-    EVP_KDF_CTX *kctx = NULL;
     OSSL_PARAM params[7], *p = params;
     unsigned char label[] = {
         0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18
@@ -229,20 +228,6 @@ static int test_kbkdf_hmac_ex(OSSL_LIB_CTX* libctx, const unsigned char* key,
         0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28
     };
     char hmac[] = "HMAC";
-
-    kdf = EVP_KDF_fetch(libctx, "KBKDF", NULL);
-    if (!kdf) {
-        PRINT_MSG("Failed to fetch KBKDF");
-        err = 1;
-        goto done;
-    }
-
-    kctx = EVP_KDF_CTX_new(kdf);
-    if (!kctx) {
-        PRINT_MSG("Failed to create KBKDF context");
-        err = 1;
-        goto done;
-    }
 
     /* Set up parameters for KBKDF with HMAC */
     *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
@@ -260,8 +245,33 @@ static int test_kbkdf_hmac_ex(OSSL_LIB_CTX* libctx, const unsigned char* key,
     if (EVP_KDF_derive(kctx, out, outLen, params) <= 0) {
         PRINT_MSG("KBKDF derive with HMAC failed");
         err = 1;
+    }
+
+    return err;
+}
+
+static int test_kbkdf_hmac_ex(OSSL_LIB_CTX* libctx, const unsigned char* key,
+    size_t keyLen, const char* digest, unsigned char* out, size_t outLen)
+{
+    int err = 0;
+    EVP_KDF *kdf = NULL;
+    EVP_KDF_CTX *kctx = NULL;
+
+    kdf = EVP_KDF_fetch(libctx, "KBKDF", NULL);
+    if (!kdf) {
+        PRINT_MSG("Failed to fetch KBKDF");
+        err = 1;
         goto done;
     }
+
+    kctx = EVP_KDF_CTX_new(kdf);
+    if (!kctx) {
+        PRINT_MSG("Failed to create KBKDF context");
+        err = 1;
+        goto done;
+    }
+
+    err = test_kbkdf_hmac_derive(kctx, key, keyLen, digest, out, outLen);
 
 done:
     EVP_KDF_free(kdf);
@@ -333,9 +343,7 @@ static int test_kbkdf_feedback(void)
             err = test_kbkdf_hmac_compare(osslLibCtx, wpLibCtx, key256, sizeof(key256), "SHA384");
         }
     }
-    /* SHA3-224 (144 byte HMAC block) and SHA3-256 (136 byte block) both
-     * exceed the legacy 128-byte localKey buffer in wp_kbkdf_init_hmac;
-     * exercising them here guards against the stack overflow regressing. */
+    /* SHA3-224 and SHA3-256 have HMAC block sizes over 128 bytes. */
     if (err == 0) {
         err = test_kbkdf_hmac_compare(osslLibCtx, wpLibCtx, key128, sizeof(key128), "SHA3-224");
         if (err == 0) {
@@ -748,6 +756,96 @@ static int test_kbkdf_failed_derive_reuse(void)
 done:
     EVP_KDF_free(kdf);
     EVP_KDF_CTX_free(kctx);
+    return err;
+}
+
+static int test_kbkdf_hmac_match(const unsigned char* key, size_t keyLen)
+{
+    int err;
+    unsigned char osslOut[32];
+    unsigned char wpOut[32];
+
+    err = test_kbkdf_hmac_ex(osslLibCtx, key, keyLen, "SHA256", osslOut,
+        sizeof(osslOut));
+    if (err == 0) {
+        err = test_kbkdf_hmac_ex(wpLibCtx, key, keyLen, "SHA256", wpOut,
+            sizeof(wpOut));
+    }
+    if ((err == 0) && (XMEMCMP(osslOut, wpOut, sizeof(wpOut)) != 0)) {
+        PRINT_ERR_MSG("KBKDF derived keys do not match");
+        err = 1;
+    }
+
+    return err;
+}
+
+#ifdef HAVE_FIPS
+/* The context must still derive after it has refused a key. */
+static int test_kbkdf_hmac_refused(const unsigned char* key)
+{
+    int err;
+    EVP_KDF* kdf;
+    EVP_KDF_CTX* kctx = NULL;
+    unsigned char osslOut[32];
+    unsigned char wpOut[32];
+
+    err = (kdf = EVP_KDF_fetch(wpLibCtx, "KBKDF", NULL)) == NULL;
+    if (err == 0) {
+        err = (kctx = EVP_KDF_CTX_new(kdf)) == NULL;
+    }
+    if ((err == 0) && (test_kbkdf_hmac_derive(kctx, key, 13, "SHA256", wpOut,
+            sizeof(wpOut)) == 0)) {
+        PRINT_ERR_MSG("KBKDF accepted a 104-bit HMAC key");
+        err = 1;
+    }
+    ERR_clear_error();
+    if (err == 0) {
+        err = test_kbkdf_hmac_derive(kctx, key, 14, "SHA256", wpOut,
+            sizeof(wpOut));
+    }
+    if (err == 0) {
+        err = test_kbkdf_hmac_ex(osslLibCtx, key, 14, "SHA256", osslOut,
+            sizeof(osslOut));
+    }
+    if ((err == 0) && (XMEMCMP(osslOut, wpOut, sizeof(wpOut)) != 0)) {
+        PRINT_ERR_MSG("KBKDF derived keys do not match after a refused key");
+        err = 1;
+    }
+
+    EVP_KDF_CTX_free(kctx);
+    EVP_KDF_free(kdf);
+    return err;
+}
+#endif
+
+/* A FIPS module refuses an HMAC key under 112 bits. */
+int test_kbkdf_hmac_key_len(void *data)
+{
+    int err;
+    unsigned char key[200];
+
+    (void)data;
+
+    memset(key, 0x0b, sizeof(key));
+
+    PRINT_MSG("Testing KBKDF HMAC with a 112-bit key");
+    err = test_kbkdf_hmac_match(key, 14);
+#ifdef HAVE_FIPS
+    if (err == 0) {
+        PRINT_MSG("Testing KBKDF HMAC refuses a 104-bit key");
+        err = test_kbkdf_hmac_refused(key);
+    }
+#else
+    if (err == 0) {
+        PRINT_MSG("Testing KBKDF HMAC with a 104-bit key");
+        err = test_kbkdf_hmac_match(key, 13);
+    }
+#endif
+    if (err == 0) {
+        PRINT_MSG("Testing KBKDF HMAC with a key longer than the block size");
+        err = test_kbkdf_hmac_match(key, sizeof(key));
+    }
+
     return err;
 }
 

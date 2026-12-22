@@ -181,6 +181,7 @@ int test_digest_multi_update(void *data);
 #ifdef WP_HAVE_HMAC
 int test_hmac_create(void *data);
 int test_hmac_key_no_digest(void *data);
+int test_hmac_short_key(void *data);
 int test_hmac_multi_update(void *data);
 int test_hmac_reinit(void *data);
 int test_hmac_dup(void *data);
@@ -219,6 +220,7 @@ int test_hkdf_dup(void *data);
 
 #ifdef WP_HAVE_KBKDF
 int test_kbkdf(void *data);
+int test_kbkdf_hmac_key_len(void *data);
 #endif
 #ifdef WP_HAVE_KRB5KDF
 int test_krb5kdf(void *data);
