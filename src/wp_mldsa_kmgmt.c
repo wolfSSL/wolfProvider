@@ -33,6 +33,18 @@
 
 #include <wolfssl/wolfcrypt/wc_mldsa.h>
 
+#ifdef HAVE_FIPS
+#include <wolfssl/wolfcrypt/fips_test.h>
+
+static const int wp_mldsa_decode_nids[] = {
+    NID_ML_DSA_44,
+    NID_ML_DSA_65,
+    NID_ML_DSA_87
+};
+#define WP_MLDSA_DECODE_NIDS_CNT  \
+    (sizeof(wp_mldsa_decode_nids) / sizeof(*wp_mldsa_decode_nids))
+#endif /* HAVE_FIPS */
+
 /** Supported selections (key parts) in this key manager for ML-DSA. */
 #define WP_MLDSA_POSSIBLE_SELECTIONS                                           \
     (OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS)
@@ -1496,14 +1508,20 @@ static int wp_mldsa_decode(wp_MlDsaEncDecCtx* ctx, OSSL_CORE_BIO* cBio,
 
     if (ok) {
         ctx->selection = selection;
+        ok = wp_read_der_bio(ctx->provCtx, cBio, &data, &len);
+    }
+#ifdef HAVE_FIPS
+    if (ok && wp_decode_should_skip(FIPS_CAST_ML_DSA, data, len,
+            wp_mldsa_decode_nids, WP_MLDSA_DECODE_NIDS_CNT)) {
+        decoded = 0;
+        ok = 0;
+    }
+#endif
+    if (ok) {
         mldsa = ctx->newKey(ctx->provCtx);
         if (mldsa == NULL) {
             ok = 0;
         }
-    }
-
-    if (ok) {
-        ok = wp_read_der_bio(ctx->provCtx, cBio, &data, &len);
     }
     if (ok) {
         rc = ctx->decode(data, &idx, (void*)&mldsa->key, len);
