@@ -56,6 +56,21 @@ static OSSL_ITEM wp_pad_mode[] = {
 /** Default message digest for RSA. */
 #define WP_RSA_DEFAULT_MD       "SHA256"
 
+/* FIPS v7 leaves the SHA-1 rule for signatures to the caller. It is read back
+ * as the "fips-indicator" context parameter, which also reads not approved
+ * for a key size the module does not approve. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+    #define WP_RSA_SIG_FIPS_INDICATOR
+    #define WP_RSA_SIG_FIPS_MIN_BITS    2048
+    #ifdef OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+        #define WP_RSA_SIG_PARAM_FIPS_IND \
+            OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+    #else
+        #define WP_RSA_SIG_PARAM_FIPS_IND "fips-indicator"
+    #endif
+#endif
+
 /**
  * RSA signature context.
  *
@@ -91,6 +106,10 @@ typedef struct wp_RsaSigCtx {
     int mgf;
     /** Indicates that the MGF id has been set explicitly. */
     unsigned int mgfSet:1;
+#ifdef WP_RSA_SIG_FIPS_INDICATOR
+    /** Digest is the provider default, named by neither caller nor key. */
+    unsigned int mdDefault:1;
+#endif
 
     /** Property query string. */
     char* propQuery;
@@ -187,6 +206,9 @@ static int wp_rsa_setup_md(wp_RsaSigCtx* ctx, const char* mdName,
         }
         if (ok) {
             OPENSSL_strlcpy(ctx->mdName, mdName, sizeof(ctx->mdName));
+        #ifdef WP_RSA_SIG_FIPS_INDICATOR
+            ctx->mdDefault = 0;
+        #endif
         }
 
         if (ok && (!ctx->mgfSet)) {
@@ -353,6 +375,9 @@ static wp_RsaSigCtx* wp_rsa_ctx_dup(wp_RsaSigCtx* srcCtx)
 #endif
             dstCtx->mgf      = srcCtx->mgf;
             dstCtx->mgfSet   = srcCtx->mgfSet;
+        #ifdef WP_RSA_SIG_FIPS_INDICATOR
+            dstCtx->mdDefault = srcCtx->mdDefault;
+        #endif
             dstCtx->padMode  = srcCtx->padMode;
             dstCtx->op       = srcCtx->op;
             dstCtx->saltLen  = srcCtx->saltLen;
@@ -1116,6 +1141,15 @@ static int wp_rsa_verify_pkcs1(wp_RsaSigCtx* ctx, const unsigned char* sig,
         }
     }
 
+#ifdef WP_RSA_SIG_FIPS_INDICATOR
+    /* The indicator is read from the settings, so with a digest set only the
+     * DigestInfo of that digest, over input of its size, may verify. */
+    if (ok && (ctx->hash.type != WC_HASH_TYPE_NONE) &&
+            ((tbsLen != (size_t)wc_HashGetDigestSize(ctx->hash.type)) ||
+             ((size_t)rc <= tbsLen))) {
+        ok = 0;
+    }
+#endif
     if (ok && ((size_t)rc > tbsLen)) {
         encodedDigest = (unsigned char*)OPENSSL_malloc(MAX_DER_DIGEST_SZ);
         if (encodedDigest == NULL) {
@@ -1184,6 +1218,9 @@ static int wp_rsa_verify_pss(wp_RsaSigCtx* ctx, const unsigned char* sig,
 #endif
     {
         ok = wp_rsa_setup_md(ctx, WP_RSA_DEFAULT_MD, NULL, EVP_PKEY_OP_VERIFY);
+    #ifdef WP_RSA_SIG_FIPS_INDICATOR
+        ctx->mdDefault = 1;
+    #endif
     }
     if (ok) {
         saltLen = wp_pss_salt_len_to_wc(ctx->saltLen,
@@ -2120,6 +2157,51 @@ static int wp_rsa_get_salt_len(int saltLen, OSSL_PARAM* p)
     return ok;
 }
 
+#ifdef WP_RSA_SIG_FIPS_INDICATOR
+/**
+ * Check whether the signature scheme set on the context is FIPS approved.
+ *
+ * A finished digest does not show which hash function made it, so a context
+ * with no digest set is not approved. OpenSSL runs the final step of a
+ * digest sign or verify on a copy of the context, so the result is worked out
+ * from the settings and not recorded by the operation.
+ *
+ * @param [in] ctx  RSA signature context object.
+ * @return  1 for PKCS #1 v1.5 or PSS with a key of 2048 bits or more, a digest
+ *          set and no use of SHA-1.
+ * @return  0 for a smaller key, any other padding, when the caller set no
+ *          digest, or when the digest or the MGF1 digest with PSS is SHA-1.
+ */
+static int wp_rsa_sig_approved(const wp_RsaSigCtx* ctx)
+{
+    int approved = 1;
+#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
+    enum wc_HashType hashType = ctx->hash.type;
+#else
+    enum wc_HashType hashType = ctx->hashType;
+#endif
+
+    if ((ctx->rsa == NULL) || (mp_count_bits(&wp_rsa_get_key(ctx->rsa)->n) <
+            WP_RSA_SIG_FIPS_MIN_BITS)) {
+        approved = 0;
+    }
+    else if ((ctx->padMode != RSA_PKCS1_PADDING) &&
+             (ctx->padMode != RSA_PKCS1_PSS_PADDING)) {
+        approved = 0;
+    }
+    else if ((hashType == WC_HASH_TYPE_NONE) ||
+             (hashType == WC_HASH_TYPE_SHA) || ctx->mdDefault) {
+        approved = 0;
+    }
+    else if ((ctx->padMode == RSA_PKCS1_PSS_PADDING) &&
+             (ctx->mgf == WC_MGF1SHA1)) {
+        approved = 0;
+    }
+
+    return approved;
+}
+#endif
+
 /**
  * Put data from RSA signture context object into parameter objects.
  *
@@ -2176,6 +2258,14 @@ static int wp_rsa_get_ctx_params(wp_RsaSigCtx* ctx, OSSL_PARAM* params)
             ok = wp_rsa_get_salt_len(ctx->saltLen, p);
         }
     }
+#ifdef WP_RSA_SIG_FIPS_INDICATOR
+    if (ok) {
+        p = OSSL_PARAM_locate(params, WP_RSA_SIG_PARAM_FIPS_IND);
+        if ((p != NULL) && !OSSL_PARAM_set_int(p, wp_rsa_sig_approved(ctx))) {
+            ok = 0;
+        }
+    }
+#endif
 
     WOLFPROV_LEAVE(WP_LOG_COMP_RSA, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
@@ -2198,6 +2288,9 @@ static const OSSL_PARAM* wp_rsa_gettable_ctx_params(wp_RsaSigCtx* ctx,
         OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, NULL, 0),
         OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_DIGEST, NULL, 0),
         OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, NULL, 0),
+    #ifdef WP_RSA_SIG_FIPS_INDICATOR
+        OSSL_PARAM_int(WP_RSA_SIG_PARAM_FIPS_IND, NULL),
+    #endif
         OSSL_PARAM_END
     };
     (void)ctx;

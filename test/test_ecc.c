@@ -2195,6 +2195,155 @@ int test_ecdsa_p256_pkey(void *data)
     return err;
 }
 
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+#define TEST_ECDSA_FIPS_INDICATOR
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_ECDSA_PARAM_FIPS_IND \
+        OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_ECDSA_PARAM_FIPS_IND "fips-indicator"
+#endif
+
+/* Read the FIPS indicator of the context and compare it. */
+static int test_ecdsa_sha1_indicator_check(EVP_PKEY_CTX *ctx, int expected)
+{
+    int err;
+    int ind = -1;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(TEST_ECDSA_PARAM_FIPS_IND, &ind);
+    params[1] = OSSL_PARAM_construct_end();
+    err = EVP_PKEY_CTX_get_params(ctx, params) != 1;
+    if ((err == 0) && (ind != expected)) {
+        PRINT_MSG("FIPS indicator is %d", ind);
+        err = 1;
+    }
+
+    return err;
+}
+
+/* Sign or verify a digest with wolfProvider and check the FIPS indicator.
+ * The digest is named on the context when md is set. */
+static int test_ecdsa_sha1_indicator_step(EVP_PKEY *pkey, const char *msg,
+    int sign, const EVP_MD *md, size_t hashLen, int expected)
+{
+    int err;
+    unsigned char buf[32];
+    unsigned char sig[80];
+    size_t sigLen = sizeof(sig);
+    EVP_PKEY_CTX *ctx;
+
+    PRINT_MSG("%s", msg);
+    ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+    err = (ctx == NULL) || (RAND_bytes(buf, sizeof(buf)) == 0);
+    if ((err == 0) && sign) {
+        err = EVP_PKEY_sign_init(ctx) != 1;
+    }
+    if ((err == 0) && (!sign)) {
+        err = (EVP_PKEY_verify_init(ctx) != 1) ||
+              (test_pkey_sign_ecc(pkey, osslLibCtx, buf, hashLen, sig,
+                                  &sigLen) != 0);
+    }
+    if ((err == 0) && (md != NULL)) {
+        err = EVP_PKEY_CTX_set_signature_md(ctx, md) <= 0;
+    }
+    if ((err == 0) && sign) {
+        err = EVP_PKEY_sign(ctx, sig, &sigLen, buf, hashLen) != 1;
+    }
+    if ((err == 0) && (!sign)) {
+        err = EVP_PKEY_verify(ctx, sig, sigLen, buf, hashLen) != 1;
+    }
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_check(ctx, expected);
+    }
+    EVP_PKEY_CTX_free(ctx);
+
+    return err;
+}
+
+#ifdef WP_HAVE_EC_P192
+/* P-192 reads as not approved, whether or not the module lets the
+ * verification run. */
+static int test_ecdsa_sha1_indicator_p192(void)
+{
+    int err;
+    unsigned char buf[32];
+    unsigned char sig[80];
+    size_t sigLen = sizeof(sig);
+    const unsigned char *p = ecc_key_der_192;
+    EVP_PKEY *pkey;
+    EVP_PKEY_CTX *ctx = NULL;
+
+    PRINT_MSG("ECDSA verify on P-192 reads as not approved");
+    pkey = d2i_PrivateKey(EVP_PKEY_EC, NULL, &p, sizeof(ecc_key_der_192));
+    err = (pkey == NULL) || (RAND_bytes(buf, sizeof(buf)) == 0);
+    if (err == 0) {
+        err = test_pkey_sign_ecc(pkey, osslLibCtx, buf, sizeof(buf), sig,
+                                 &sigLen) != 0;
+    }
+    if (err == 0) {
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+        err = ctx == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_verify_init(ctx) != 1) ||
+              (EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0);
+    }
+    if (err == 0) {
+        (void)EVP_PKEY_verify(ctx, sig, sigLen, buf, sizeof(buf));
+        ERR_clear_error();
+        err = test_ecdsa_sha1_indicator_check(ctx, 0);
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif
+
+/* FIPS v7 allows verification of a SHA-1 digest and reports not approved. */
+static int test_ecdsa_sha1_indicator(EVP_PKEY *pkey)
+{
+    int err;
+
+    err = test_ecdsa_sha1_indicator_step(pkey,
+        "ECDSA verify with SHA-256 reads as approved",
+        0, EVP_sha256(), 32, 1);
+#ifdef WP_HAVE_SHA1
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_step(pkey,
+            "ECDSA verify with SHA-1 reads as not approved",
+            0, EVP_sha1(), 20, 0);
+    }
+#endif
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_step(pkey,
+            "ECDSA verify with no digest named reads as not approved",
+            0, NULL, 32, 0);
+    }
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_step(pkey,
+            "ECDSA sign with SHA-256 reads as approved",
+            1, EVP_sha256(), 32, 1);
+    }
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_step(pkey,
+            "ECDSA sign with no digest named reads as not approved",
+            1, NULL, 32, 0);
+    }
+#ifdef WP_HAVE_EC_P192
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator_p192();
+    }
+#endif
+
+    return err;
+}
+#endif /* TEST_ECDSA_FIPS_INDICATOR */
+
 /* Raw ECDSA sign and verify must reject inputs below wolfSSL's minimums. */
 int test_ecdsa_verify_undersized_hash(void *data)
 {
@@ -2248,6 +2397,11 @@ int test_ecdsa_verify_undersized_hash(void *data)
                                      ecdsaSig, &ecdsaSigLen);
         err = (signErr != 0) != expectFail[i];
     }
+#ifdef TEST_ECDSA_FIPS_INDICATOR
+    if (err == 0) {
+        err = test_ecdsa_sha1_indicator(pkey);
+    }
+#endif
 
     EVP_PKEY_free(pkey);
 

@@ -806,6 +806,343 @@ static int test_rsa_sign_verify_recover(int padMode)
     return err;
 }
 
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+#define TEST_RSA_SIG_FIPS_INDICATOR
+/* OpenSSL names the parameter from 3.4; the provider always has it. */
+#ifdef OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+    #define TEST_RSA_SIG_PARAM_FIPS_IND \
+        OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+#else
+    #define TEST_RSA_SIG_PARAM_FIPS_IND "fips-indicator"
+#endif
+
+/* One verification, with the indicator expected after it. */
+typedef struct RsaSha1Step {
+    const char* msg;
+    const char* md;
+    int padMode;
+    int mgf1Sha1;
+    int indicator;
+} RsaSha1Step;
+
+/* Read the FIPS indicator of the context and compare it. */
+static int test_rsa_sha1_indicator_check(EVP_PKEY_CTX *ctx, int expected)
+{
+    int err;
+    int ind = -1;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(TEST_RSA_SIG_PARAM_FIPS_IND, &ind);
+    params[1] = OSSL_PARAM_construct_end();
+    err = EVP_PKEY_CTX_get_params(ctx, params) != 1;
+    if ((err == 0) && (ind != expected)) {
+        PRINT_MSG("FIPS indicator is %d", ind);
+        err = 1;
+    }
+
+    return err;
+}
+
+/* Sign with OpenSSL, verify with wolfProvider and check the indicator. */
+static int test_rsa_sha1_indicator_step(EVP_PKEY *pkey,
+    const RsaSha1Step *step)
+{
+    int err;
+    unsigned char buf[20];
+    unsigned char sig[512];
+    size_t sigLen = sizeof(sig);
+    const EVP_MD *mgf1Md = step->mgf1Sha1 ? EVP_sha1() : NULL;
+    EVP_MD_CTX *mdCtx = NULL;
+    EVP_PKEY_CTX *pkeyCtx = NULL;
+
+    PRINT_MSG("%s", step->msg);
+    err = RAND_bytes(buf, sizeof(buf)) == 0;
+    if (err == 0) {
+        err = test_digest_sign(pkey, osslLibCtx, buf, sizeof(buf), step->md,
+                               mgf1Md, sig, &sigLen, step->padMode,
+                               RSA_PSS_SALTLEN_DIGEST);
+    }
+    if (err == 0) {
+        err = (mdCtx = EVP_MD_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_DigestVerifyInit_ex(mdCtx, &pkeyCtx, step->md, wpLibCtx,
+                                      NULL, pkey, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_PKEY_CTX_set_rsa_padding(pkeyCtx, step->padMode) <= 0;
+    }
+    if ((err == 0) && (step->padMode == RSA_PKCS1_PSS_PADDING)) {
+        err = EVP_PKEY_CTX_set_rsa_pss_saltlen(pkeyCtx,
+                                               RSA_PSS_SALTLEN_DIGEST) <= 0;
+    }
+    if ((err == 0) && (mgf1Md != NULL)) {
+        err = EVP_PKEY_CTX_set_rsa_mgf1_md(pkeyCtx, mgf1Md) <= 0;
+    }
+    if (err == 0) {
+        err = EVP_DigestVerify(mdCtx, sig, sigLen, buf, sizeof(buf)) != 1;
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_check(pkeyCtx, step->indicator);
+    }
+
+    EVP_MD_CTX_free(mdCtx);
+
+    return err;
+}
+
+/* Sign with wolfProvider and SHA-256, and check the FIPS indicator. */
+static int test_rsa_sha1_indicator_sign(EVP_PKEY *pkey, const char *msg,
+    int padMode)
+{
+    int err;
+    unsigned char buf[20];
+    unsigned char sig[512];
+    size_t sigLen = sizeof(sig);
+    EVP_MD_CTX *mdCtx = NULL;
+    EVP_PKEY_CTX *pkeyCtx = NULL;
+
+    PRINT_MSG("%s", msg);
+    err = RAND_bytes(buf, sizeof(buf)) == 0;
+    if (err == 0) {
+        err = (mdCtx = EVP_MD_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_DigestSignInit_ex(mdCtx, &pkeyCtx, "SHA-256", wpLibCtx,
+                                    NULL, pkey, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_PKEY_CTX_set_rsa_padding(pkeyCtx, padMode) <= 0;
+    }
+    if ((err == 0) && (padMode == RSA_PKCS1_PSS_PADDING)) {
+        err = EVP_PKEY_CTX_set_rsa_pss_saltlen(pkeyCtx,
+                                               RSA_PSS_SALTLEN_DIGEST) <= 0;
+    }
+    if (err == 0) {
+        err = EVP_DigestSign(mdCtx, sig, &sigLen, buf, sizeof(buf)) != 1;
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_check(pkeyCtx, 1);
+    }
+
+    EVP_MD_CTX_free(mdCtx);
+
+    return err;
+}
+
+/* A key under 2048 bits reads as not approved, whether or not the module
+ * lets the verification run. */
+static int test_rsa_sha1_indicator_small_key(void)
+{
+    int err;
+    unsigned char buf[20];
+    unsigned char sig[512];
+    size_t sigLen = sizeof(sig);
+    const unsigned char *p = rsa_key_der_1024;
+    EVP_PKEY *pkey;
+    EVP_MD_CTX *mdCtx = NULL;
+    EVP_PKEY_CTX *pkeyCtx = NULL;
+
+    PRINT_MSG("RSA verify with a 1024-bit key reads as not approved");
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_1024));
+    err = (pkey == NULL) || (RAND_bytes(buf, sizeof(buf)) == 0);
+    if (err == 0) {
+        err = test_digest_sign(pkey, osslLibCtx, buf, sizeof(buf), "SHA-256",
+                               NULL, sig, &sigLen, RSA_PKCS1_PADDING, 0);
+    }
+    if (err == 0) {
+        err = (mdCtx = EVP_MD_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_DigestVerifyInit_ex(mdCtx, &pkeyCtx, "SHA-256", wpLibCtx,
+                                      NULL, pkey, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_PKEY_CTX_set_rsa_padding(pkeyCtx, RSA_PKCS1_PADDING) <= 0;
+    }
+    if (err == 0) {
+        (void)EVP_DigestVerify(mdCtx, sig, sigLen, buf, sizeof(buf));
+        ERR_clear_error();
+        err = test_rsa_sha1_indicator_check(pkeyCtx, 0);
+    }
+
+    EVP_MD_CTX_free(mdCtx);
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+
+/* Verify a DigestInfo the caller encoded, or for PSS a finished digest. With
+ * no digest named it verifies and reads as not approved. With setMd the digest
+ * is named and the verify is refused. */
+static int test_rsa_sha1_indicator_raw(EVP_PKEY *pkey, const char *msg,
+    int padMode, int setMd)
+{
+    /* DER header of the DigestInfo around a SHA-256 digest. */
+    static const unsigned char sha256Hdr[] = {
+        0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01,
+        0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20
+    };
+    int err;
+    unsigned char buf[20];
+    unsigned char tbs[sizeof(sha256Hdr) + 32];
+    const unsigned char *in = tbs;
+    size_t inLen = sizeof(tbs);
+    unsigned char sig[512];
+    size_t sigLen = sizeof(sig);
+    EVP_PKEY_CTX *ctx = NULL;
+
+    PRINT_MSG("%s", msg);
+    if (padMode == RSA_PKCS1_PSS_PADDING) {
+        in = tbs + sizeof(sha256Hdr);
+        inLen = sizeof(tbs) - sizeof(sha256Hdr);
+    }
+    err = RAND_bytes(buf, sizeof(buf)) == 0;
+    if (err == 0) {
+        err = test_digest_sign(pkey, osslLibCtx, buf, sizeof(buf), "SHA-256",
+                               NULL, sig, &sigLen, padMode,
+                               RSA_PSS_SALTLEN_DIGEST);
+    }
+    if (err == 0) {
+        memcpy(tbs, sha256Hdr, sizeof(sha256Hdr));
+        err = EVP_Digest(buf, sizeof(buf), tbs + sizeof(sha256Hdr), NULL,
+                         EVP_sha256(), NULL) != 1;
+    }
+    if (err == 0) {
+        err = (ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL)) == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_verify_init(ctx) != 1) ||
+              (EVP_PKEY_CTX_set_rsa_padding(ctx, padMode) <= 0);
+    }
+    if ((err == 0) && (padMode == RSA_PKCS1_PSS_PADDING)) {
+        err = EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx, (int)inLen) <= 0;
+    }
+    if ((err == 0) && setMd) {
+        err = EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0;
+    }
+    if ((err == 0) && setMd) {
+        err = EVP_PKEY_verify(ctx, sig, sigLen, in, inLen) == 1;
+        ERR_clear_error();
+    }
+    else if (err == 0) {
+        err = (EVP_PKEY_verify(ctx, sig, sigLen, in, inLen) != 1) ||
+              test_rsa_sha1_indicator_check(ctx, 0);
+    }
+    EVP_PKEY_CTX_free(ctx);
+
+    return err;
+}
+
+/* A signature over the bare digest, with no DigestInfo, is refused when the
+ * digest is named. */
+static int test_rsa_sha1_indicator_bare_digest(EVP_PKEY *pkey)
+{
+    int err;
+    unsigned char buf[20];
+    unsigned char dgst[32];
+    unsigned char sig[512];
+    size_t sigLen = sizeof(sig);
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_MD_CTX *mdCtx = NULL;
+    EVP_PKEY_CTX *pkeyCtx = NULL;
+
+    PRINT_MSG("RSA verify of a signature with no DigestInfo is refused");
+    err = RAND_bytes(buf, sizeof(buf)) == 0;
+    if (err == 0) {
+        err = EVP_Digest(buf, sizeof(buf), dgst, NULL, EVP_sha256(),
+                         NULL) != 1;
+    }
+    if (err == 0) {
+        ctx = EVP_PKEY_CTX_new_from_pkey(osslLibCtx, pkey, NULL);
+        err = ctx == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_sign_init(ctx) != 1) ||
+              (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) <= 0) ||
+              (EVP_PKEY_sign(ctx, sig, &sigLen, dgst, sizeof(dgst)) != 1);
+    }
+    if (err == 0) {
+        err = (mdCtx = EVP_MD_CTX_new()) == NULL;
+    }
+    if (err == 0) {
+        err = EVP_DigestVerifyInit_ex(mdCtx, &pkeyCtx, "SHA-256", wpLibCtx,
+                                      NULL, pkey, NULL) != 1;
+    }
+    if (err == 0) {
+        err = EVP_PKEY_CTX_set_rsa_padding(pkeyCtx, RSA_PKCS1_PADDING) <= 0;
+    }
+    if (err == 0) {
+        err = EVP_DigestVerify(mdCtx, sig, sigLen, buf, sizeof(buf)) == 1;
+        ERR_clear_error();
+    }
+
+    EVP_MD_CTX_free(mdCtx);
+    EVP_PKEY_CTX_free(ctx);
+
+    return err;
+}
+
+/* FIPS v7 allows verification with SHA-1 and reports it as not approved. */
+static int test_rsa_sha1_indicator(EVP_PKEY *pkey)
+{
+    static const RsaSha1Step steps[] = {
+        { "RSA PKCS #1 v1.5 verify with SHA-256 reads as approved",
+          "SHA-256", RSA_PKCS1_PADDING, 0, 1 },
+        { "RSA PKCS #1 v1.5 verify with SHA-1 reads as not approved",
+          "SHA-1", RSA_PKCS1_PADDING, 0, 0 },
+        { "RSA-PSS verify with SHA-256 reads as approved",
+          "SHA-256", RSA_PKCS1_PSS_PADDING, 0, 1 },
+        { "RSA-PSS verify with SHA-1 reads as not approved",
+          "SHA-1", RSA_PKCS1_PSS_PADDING, 0, 0 },
+        { "RSA-PSS verify with MGF1 over SHA-1 reads as not approved",
+          "SHA-256", RSA_PKCS1_PSS_PADDING, 1, 0 },
+        { "RSA X9.31 verify with SHA-256 reads as not approved",
+          "SHA-256", RSA_X931_PADDING, 0, 0 },
+    };
+    int err = 0;
+    size_t i;
+
+    for (i = 0; (err == 0) && (i < sizeof(steps) / sizeof(*steps)); i++) {
+        err = test_rsa_sha1_indicator_step(pkey, &steps[i]);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_sign(pkey,
+            "RSA PKCS #1 v1.5 sign with SHA-256 reads as approved",
+            RSA_PKCS1_PADDING);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_sign(pkey,
+            "RSA-PSS sign with SHA-256 reads as approved",
+            RSA_PKCS1_PSS_PADDING);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_small_key();
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_raw(pkey,
+            "RSA PKCS #1 v1.5 verify with no digest named is not approved",
+            RSA_PKCS1_PADDING, 0);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_raw(pkey,
+            "RSA verify of a caller-encoded DigestInfo is refused",
+            RSA_PKCS1_PADDING, 1);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_bare_digest(pkey);
+    }
+    if (err == 0) {
+        err = test_rsa_sha1_indicator_raw(pkey,
+            "RSA-PSS verify with no digest named is not approved",
+            RSA_PKCS1_PSS_PADDING, 0);
+    }
+
+    return err;
+}
+#endif /* TEST_RSA_SIG_FIPS_INDICATOR */
+
 int test_rsa_sign_sha1(void *data)
 {
     int err = 0;
@@ -858,6 +1195,11 @@ int test_rsa_sign_sha1(void *data)
         err = test_digest_sign(pkey, wpLibCtx, buf, sizeof(buf), "SHA-1",
                               NULL, rsaSig, &rsaSigLen, 0, 0) != 1;
     }
+#ifdef TEST_RSA_SIG_FIPS_INDICATOR
+    if (err == 0) {
+        err = test_rsa_sha1_indicator(pkey);
+    }
+#endif
     EVP_PKEY_free(pkey);
 
     if (rsaSig)

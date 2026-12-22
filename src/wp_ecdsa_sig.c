@@ -32,6 +32,20 @@
 
 #ifdef WP_HAVE_ECDSA
 
+/* FIPS v7 leaves the SHA-1 rule for signatures to the caller. It is read back
+ * as the "fips-indicator" context parameter, which also reads not approved
+ * for a curve the module does not approve. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    defined(WC_HAVE_FIPS_INDICATOR) && !defined(FIPS_NO_WRAPPERS)
+    #define WP_ECDSA_FIPS_INDICATOR
+    #ifdef OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+        #define WP_ECDSA_PARAM_FIPS_IND \
+            OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR
+    #else
+        #define WP_ECDSA_PARAM_FIPS_IND "fips-indicator"
+    #endif
+#endif
+
 /**
  * ECDSA signature context.
  *
@@ -783,6 +797,52 @@ static int wp_ecdsa_digest_verify_final(wp_EcdsaSigCtx *ctx, unsigned char *sig,
      return ok;
  }
 
+#ifdef WP_ECDSA_FIPS_INDICATOR
+/**
+ * Check whether the curve and digest set on the context are FIPS approved.
+ *
+ * A finished digest does not show which hash function made it, so a context
+ * with no digest set is not approved. OpenSSL runs the final step of a
+ * digest sign or verify on a copy of the context, so the result is worked out
+ * from the settings and not recorded by the operation.
+ *
+ * @param [in] ctx  ECDSA signature context object.
+ * @return  1 for P-224, P-256, P-384 or P-521 with a digest set that is not
+ *          SHA-1.
+ * @return  0 for any other curve, when no digest is set or the digest is
+ *          SHA-1.
+ */
+static int wp_ecdsa_sig_approved(const wp_EcdsaSigCtx* ctx)
+{
+    int approved = 1;
+    const ecc_key* key = NULL;
+#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
+    enum wc_HashType hashType = ctx->hash.type;
+#else
+    enum wc_HashType hashType = ctx->hashType;
+#endif
+
+    if (ctx->ecc != NULL) {
+        key = wp_ecc_get_key(ctx->ecc);
+    }
+    if ((key == NULL) || (key->dp == NULL)) {
+        approved = 0;
+    }
+    else if ((key->dp->id != ECC_SECP224R1) &&
+             (key->dp->id != ECC_SECP256R1) &&
+             (key->dp->id != ECC_SECP384R1) &&
+             (key->dp->id != ECC_SECP521R1)) {
+        approved = 0;
+    }
+    else if ((hashType == WC_HASH_TYPE_NONE) ||
+             (hashType == WC_HASH_TYPE_SHA)) {
+        approved = 0;
+    }
+
+    return approved;
+}
+#endif
+
 /**
  * Put data from ECDSA signture context object into parameter objects.
  *
@@ -815,6 +875,14 @@ static int wp_ecdsa_get_ctx_params(wp_EcdsaSigCtx *ctx, OSSL_PARAM *params)
             ok = 0;
         }
     }
+#ifdef WP_ECDSA_FIPS_INDICATOR
+    if (ok) {
+        p = OSSL_PARAM_locate(params, WP_ECDSA_PARAM_FIPS_IND);
+        if ((p != NULL) && !OSSL_PARAM_set_int(p, wp_ecdsa_sig_approved(ctx))) {
+            ok = 0;
+        }
+    }
+#endif
 
     WOLFPROV_LEAVE(WP_LOG_COMP_ECDSA, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
     return ok;
@@ -824,6 +892,9 @@ static int wp_ecdsa_get_ctx_params(wp_EcdsaSigCtx *ctx, OSSL_PARAM *params)
 static const OSSL_PARAM wp_supported_gettable_ctx_params[] = {
     OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_ALGORITHM_ID, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, NULL, 0),
+#ifdef WP_ECDSA_FIPS_INDICATOR
+    OSSL_PARAM_int(WP_ECDSA_PARAM_FIPS_IND, NULL),
+#endif
     OSSL_PARAM_END
 };
 /**
