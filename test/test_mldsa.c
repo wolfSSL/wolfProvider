@@ -1642,6 +1642,102 @@ int test_mldsa_concurrent_ops(void* data)
     return err;
 }
 
+/* Per-thread state of the first use test. */
+typedef struct {
+    TEST_GATE*  gate;
+    const char* digest;     /* NULL to generate a key instead */
+    int         err;
+} wp_mldsa_first_use_arg;
+
+/* Digest a byte with wolfProvider. */
+static int wp_mldsa_conc_digest(const char* name)
+{
+    int err;
+    unsigned char in = 0;
+    unsigned char out[EVP_MAX_MD_SIZE];
+    EVP_MD* md = EVP_MD_fetch(wpLibCtx, name, NULL);
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+
+    err = (md == NULL) || (ctx == NULL);
+    if (err == 0) {
+        err = (EVP_DigestInit_ex(ctx, md, NULL) != 1) ||
+              (EVP_DigestUpdate(ctx, &in, sizeof(in)) != 1);
+    }
+    if ((err == 0) && ((EVP_MD_get_flags(md) & EVP_MD_FLAG_XOF) != 0)) {
+        err = EVP_DigestFinalXOF(ctx, out, 32) != 1;
+    }
+    else if (err == 0) {
+        err = EVP_DigestFinal_ex(ctx, out, NULL) != 1;
+    }
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(md);
+    return err;
+}
+
+/* Run cold, key generation and the digests race for the same self tests. */
+static void* wp_mldsa_first_use_worker(void* arg)
+{
+    wp_mldsa_first_use_arg* a = (wp_mldsa_first_use_arg*)arg;
+    EVP_PKEY* pkey = NULL;
+
+    test_gate_wait(a->gate);
+    if (a->digest != NULL) {
+        a->err = wp_mldsa_conc_digest(a->digest);
+    }
+    else {
+        a->err = mldsa_keygen("ML-DSA-65", &pkey);
+        EVP_PKEY_free(pkey);
+    }
+    return NULL;
+}
+
+int test_mldsa_concurrent_first_use(void* data)
+{
+    static const char* const digests[] = {
+        NULL, NULL, "SHA2-256",
+    #ifdef WP_HAVE_SHA3_256
+        "SHA3-256",
+    #endif
+    #ifdef WP_HAVE_SHAKE_256
+        "SHAKE-256", "SHAKE-256",
+    #endif
+    };
+    int err = 0;
+    TEST_GATE gate = TEST_GATE_INIT;
+    wp_mldsa_first_use_arg args[sizeof(digests) / sizeof(digests[0])];
+    pthread_t threads[sizeof(digests) / sizeof(digests[0])];
+    int count = (int)(sizeof(digests) / sizeof(digests[0]));
+    int created = 0;
+    int i;
+
+    (void)data;
+
+    PRINT_MSG("ML-DSA-65 key generation and digests in %d threads", count);
+    for (i = 0; (err == 0) && (i < count); i++) {
+        args[i].gate = &gate;
+        args[i].digest = digests[i];
+        args[i].err = 0;
+        if (pthread_create(&threads[i], NULL, wp_mldsa_first_use_worker,
+                &args[i]) != 0) {
+            err = 1;
+        }
+        else {
+            created++;
+        }
+    }
+    test_gate_open(&gate, created);
+    for (i = 0; i < created; i++) {
+        pthread_join(threads[i], NULL);
+        if (args[i].err != 0) {
+            PRINT_ERR_MSG("Concurrent %s failed",
+                (digests[i] != NULL) ? digests[i] : "key generation");
+            err = 1;
+        }
+    }
+
+    return err;
+}
+
 #else
 
 int test_mldsa_concurrent_ops(void* data)
@@ -1649,6 +1745,15 @@ int test_mldsa_concurrent_ops(void* data)
     (void)data;
 
     PRINT_MSG("No pthreads in this build - ML-DSA concurrency test not run");
+
+    return 0;
+}
+
+int test_mldsa_concurrent_first_use(void* data)
+{
+    (void)data;
+
+    PRINT_MSG("No pthreads in this build - ML-DSA first use test not run");
 
     return 0;
 }

@@ -173,6 +173,7 @@ ML-DSA uses pure mode with an empty context string (FIPS 204 sec 5.2, Algorithm 
 
 - **wolfSSL**: v5.9.2-stable or later. v5.9.1-stable does not provide the complete public interfaces required by wolfProvider.
 - **OpenSSL**: 3.6 or later when these features are enabled.
+- **FIPS**: ML-KEM and ML-DSA only, with a FIPS v7 or FIPS Ready 5.9.2+ bundle. See the [FIPS Integration Guide](FIPS_INTEGRATION_GUIDE.md).
 
 ### Building with PQC
 

@@ -106,6 +106,11 @@ PQC is opt-in and requires wolfSSL master/v5.9.2-stable+ and OpenSSL 3.6+.
 
 Without an enable flag no PQC code is compiled, regardless of what wolfSSL enables.
 
+FIPS builds support ML-KEM and ML-DSA with a FIPS v7 or FIPS Ready 5.9.2+
+bundle: add `--enable-mlkem --enable-mldsa` to the FIPS build. SLH-DSA and LMS
+are not available in FIPS builds. See the
+[FIPS Integration Guide](docs/FIPS_INTEGRATION_GUIDE.md).
+
 * ML-KEM (FIPS 203): ML-KEM-512, ML-KEM-768, ML-KEM-1024 (key encapsulation)
 * ML-DSA (FIPS 204): ML-DSA-44, ML-DSA-65, ML-DSA-87 (signatures, pure mode with empty context per FIPS 204 sec 5.2)
 * SLH-DSA (FIPS 205): all 12 parameter sets, SLH-DSA-SHA2-{128,192,256}{s,f} and SLH-DSA-SHAKE-{128,192,256}{s,f} (signatures, pure mode)

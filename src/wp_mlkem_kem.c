@@ -330,8 +330,12 @@ static int wp_mlkem_kem_decapsulate(wp_MlKemCtx* ctx, unsigned char* out,
         ok = 0;
     }
     if (ok) {
-        int rc = wc_MlKemKey_Decapsulate(
+        int rc;
+
+        PRIVATE_KEY_UNLOCK();
+        rc = wc_MlKemKey_Decapsulate(
             (MlKemKey*)wp_mlkem_get_key(ctx->mlkem), out, in, (word32)inLen);
+        PRIVATE_KEY_LOCK();
         wp_unlock(wp_mlkem_get_mutex(ctx->mlkem));
         if (rc != 0) {
             ok = 0;

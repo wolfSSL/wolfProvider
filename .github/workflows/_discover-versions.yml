@@ -45,6 +45,9 @@ on:
       fips_ready_all_array:
         description: 'JSON array of every hosted FIPS Ready bundle version at or above the floor. Used by the nightly sweep.'
         value: ${{ jobs.discover.outputs.fips_ready_all_array }}
+      fips_ready_pqc_include:
+        description: 'JSON matrix include list with one PQC leg per hosted FIPS Ready bundle whose module carries ML-KEM and ML-DSA. Used by the nightly sweep.'
+        value: ${{ jobs.discover.outputs.fips_ready_pqc_include }}
       fips_ready_resolved:
         description: '"true" if FIPS Ready bundle discovery succeeded, "false" if the outputs above are a degraded floor-only fallback. FIPS-specific callers must fail on "false" rather than silently testing a stale matrix.'
         value: ${{ jobs.discover.outputs.fips_ready_resolved }}
@@ -70,6 +73,7 @@ jobs:
       fips_ready_latest: ${{ steps.resolve.outputs.fips_ready_latest }}
       fips_ready_pr_array: ${{ steps.resolve.outputs.fips_ready_pr_array }}
       fips_ready_all_array: ${{ steps.resolve.outputs.fips_ready_all_array }}
+      fips_ready_pqc_include: ${{ steps.resolve.outputs.fips_ready_pqc_include }}
       fips_ready_resolved: ${{ steps.resolve.outputs.fips_ready_resolved }}
     steps:
       - name: Install ORAS (best-effort)
@@ -227,9 +231,17 @@ jobs:
             if [ "$FR_PR_JSON" = "[]" ]; then
               FR_PR_JSON="[\"$FR_LATEST\"]"
             fi
+            # ML-KEM and ML-DSA entered the FIPS Ready module with the 5.9.2
+            # bundle, so every bundle from there on also gets a PQC leg.
+            FR_PQC_FLOOR="5.9.2"
+            FR_PQC_INCLUDE=$(jq -c --arg floor "$FR_PQC_FLOOR" --arg ossl "$OSSL_LATEST" \
+                '[.[] | select((split(".") | map(tonumber)) >= ($floor | split(".") | map(tonumber)))
+                      | {wolfssl_bundle_ref: ., openssl_ref: $ossl, pqc: true}]' \
+                <<<"$FR_ALL_JSON")
             echo "FIPS Ready latest bundle:           $FR_LATEST"
             echo "FIPS Ready PR set:                  $FR_PR_JSON"
             echo "FIPS Ready full set (floor $FR_FLOOR):  $FR_ALL_JSON"
+            echo "FIPS Ready PQC legs (floor $FR_PQC_FLOOR):  $FR_PQC_INCLUDE"
           fi
 
           echo "wolfSSL .deb ref (actual ghcr deb):  $WOLFSSL_DEB_REF"
@@ -253,6 +265,7 @@ jobs:
               echo "fips_ready_latest=$FR_LATEST"
               echo "fips_ready_pr_array=$FR_PR_JSON"
               echo "fips_ready_all_array=$FR_ALL_JSON"
+              echo "fips_ready_pqc_include=$FR_PQC_INCLUDE"
               echo "fips_ready_resolved=$FR_OK"
             fi
           } >> "$GITHUB_OUTPUT"

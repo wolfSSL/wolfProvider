@@ -241,7 +241,9 @@ static int wp_mlkem_encode_priv_locked(const wp_MlKem* mlkem,
     int rc = BAD_MUTEX_E;
 
     if (wp_lock(wp_mlkem_get_mutex(key)) == 1) {
+        PRIVATE_KEY_UNLOCK();
         rc = wc_MlKemKey_EncodePrivateKey(&key->key, out, len);
+        PRIVATE_KEY_LOCK();
         wp_unlock(wp_mlkem_get_mutex(key));
     }
     return rc;
@@ -281,6 +283,10 @@ static wp_MlKem* wp_mlkem_new(WOLFPROV_CTX* provCtx, const wp_MlKemData* data)
     wp_MlKem* mlkem = NULL;
 
     if (wolfssl_prov_is_running()) {
+        /* Run the FIPS ML-KEM self test once, under its lock, before wolfCrypt
+         * can start it lazily in several threads at once. */
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_MLKEM);
+
         mlkem = (wp_MlKem*)OPENSSL_zalloc(sizeof(*mlkem));
     }
     if (mlkem != NULL) {
@@ -414,7 +420,10 @@ static wp_MlKem* wp_mlkem_dup(const wp_MlKem* src, int selection)
             }
         }
         if (ok) {
+            /* FIPS Ready 5.9.2 locks private key import as well as export. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlKemKey_DecodePrivateKey(&dst->key, privBuf, privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -601,8 +610,10 @@ static int wp_mlkem_import(wp_MlKem* mlkem, int selection,
             ok = 0;
         }
         if (ok && (privData != NULL)) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlKemKey_DecodePrivateKey(&mlkem->key, privData,
                 (word32)privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }

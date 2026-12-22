@@ -918,7 +918,9 @@ int test_mlkem_import_mismatched_pubpriv(void* data)
 
 /* Hybrid (ML-KEM + classical) groups exercised as a KEM end to end. */
 static const char* const mlx_names[] = {
+#ifdef WP_HAVE_X25519
     "X25519MLKEM768",
+#endif
     "SecP256r1MLKEM768",
     "SecP384r1MLKEM1024",
 };
@@ -1432,7 +1434,9 @@ int test_mlx_match(void* data)
         const char* name;
         size_t split;
     } groups[] = {
+    #ifdef WP_HAVE_X25519
         { "X25519MLKEM768",     WC_ML_KEM_768_PUBLIC_KEY_SIZE },
+    #endif
         { "SecP256r1MLKEM768",  65 },
         { "SecP384r1MLKEM1024", 97 },
     };
@@ -1573,7 +1577,10 @@ int test_mlkem_concurrent_ops(void* data)
     /* Pure ML-KEM, and both hybrid families: the classical half (ECC or
      * X25519) also uses the shared key. */
     static const char* const names[] = {
-        "ML-KEM-768", "SecP256r1MLKEM768", "X25519MLKEM768"
+        "ML-KEM-768", "SecP256r1MLKEM768",
+    #ifdef WP_HAVE_X25519
+        "X25519MLKEM768",
+    #endif
     };
     int err = 0;
     size_t n;
@@ -1614,6 +1621,66 @@ int test_mlkem_concurrent_ops(void* data)
     return err;
 }
 
+/* Per-thread state of the first use test. */
+typedef struct {
+    TEST_GATE*  gate;
+    const char* name;
+    int         err;
+} wp_mlkem_first_use_arg;
+
+/* Run cold, key generation in every thread races for the same self tests. */
+static void* wp_mlkem_first_use_worker(void* arg)
+{
+    wp_mlkem_first_use_arg* a = (wp_mlkem_first_use_arg*)arg;
+    EVP_PKEY* pkey = NULL;
+
+    test_gate_wait(a->gate);
+    a->err = wp_test_mlkem_keygen(a->name, &pkey);
+    EVP_PKEY_free(pkey);
+    return NULL;
+}
+
+int test_mlkem_concurrent_first_use(void* data)
+{
+    static const char* const names[] = {
+        "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "SecP256r1MLKEM768",
+        "ML-KEM-768",
+    };
+    int err = 0;
+    TEST_GATE gate = TEST_GATE_INIT;
+    wp_mlkem_first_use_arg args[sizeof(names) / sizeof(names[0])];
+    pthread_t threads[sizeof(names) / sizeof(names[0])];
+    int count = (int)(sizeof(names) / sizeof(names[0]));
+    int created = 0;
+    int i;
+
+    (void)data;
+
+    PRINT_MSG("ML-KEM and hybrid key generation in %d threads", count);
+    for (i = 0; (err == 0) && (i < count); i++) {
+        args[i].gate = &gate;
+        args[i].name = names[i];
+        args[i].err = 0;
+        if (pthread_create(&threads[i], NULL, wp_mlkem_first_use_worker,
+                &args[i]) != 0) {
+            err = 1;
+        }
+        else {
+            created++;
+        }
+    }
+    test_gate_open(&gate, created);
+    for (i = 0; i < created; i++) {
+        pthread_join(threads[i], NULL);
+        if (args[i].err != 0) {
+            PRINT_ERR_MSG("Concurrent %s key generation failed", names[i]);
+            err = 1;
+        }
+    }
+
+    return err;
+}
+
 #else
 
 int test_mlkem_concurrent_ops(void* data)
@@ -1621,6 +1688,15 @@ int test_mlkem_concurrent_ops(void* data)
     (void)data;
 
     PRINT_MSG("No pthreads in this build - ML-KEM concurrency test not run");
+
+    return 0;
+}
+
+int test_mlkem_concurrent_first_use(void* data)
+{
+    (void)data;
+
+    PRINT_MSG("No pthreads in this build - ML-KEM first use test not run");
 
     return 0;
 }
