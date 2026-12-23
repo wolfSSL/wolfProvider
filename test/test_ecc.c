@@ -2254,6 +2254,43 @@ int test_ecdsa_verify_undersized_hash(void *data)
     return err;
 }
 
+#if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+int test_ecdsa_verify_sha1(void *data)
+{
+    int err;
+    int res;
+    int preHashed;
+    EVP_PKEY *pkey;
+    const unsigned char *p = ecc_key_der_256;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_EC, NULL, &p, sizeof(ecc_key_der_256));
+    err = pkey == NULL;
+    for (preHashed = 0; (err == 0) && (preHashed < 2); preHashed++) {
+        PRINT_MSG("ECDSA with SHA-1, %s",
+            preHashed ? "EVP_PKEY_verify" : "EVP_DigestVerify");
+        res = test_verify_named_md(pkey, 0, EVP_sha256(), NULL, preHashed);
+        if (res != TEST_VERIFY_OK) {
+            PRINT_ERR_MSG("ECDSA with SHA-256 did not verify");
+            err = 1;
+        }
+        if (err == 0) {
+            res = test_verify_named_md(pkey, 0, EVP_sha1(), NULL, preHashed);
+            if (res != (TEST_SHA1_SIG_VERIFIES ? TEST_VERIFY_OK :
+                    TEST_VERIFY_MD_REFUSED)) {
+                PRINT_ERR_MSG("ECDSA SHA-1 verify gave %d", res);
+                err = 1;
+            }
+        }
+        ERR_clear_error();
+    }
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA1 && WP_HAVE_SHA256 */
+
 /* EVP_PKEY_verify with signature_md=SHA-256 must require tbsLen == 32. */
 int test_ecdsa_verify_md_len_mismatch(void *data)
 {

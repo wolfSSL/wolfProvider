@@ -159,13 +159,9 @@ static int wp_rsa_setup_md(wp_RsaSigCtx* ctx, const char* mdName,
         {
             ok = 0;
         }
-#ifdef HAVE_FIPS
-        if (ok && (hashType == WC_HASH_TYPE_SHA) && (op == EVP_PKEY_OP_SIGN)) {
+        if (ok && (!wp_fips_sig_md_ok(hashType, op))) {
             ok = 0;
         }
-#else
-        (void)op;
-#endif
         if (ok) {
 #if LIBWOLFSSL_VERSION_HEX >= 0x05007004
             ctx->hash.type = hashType;
@@ -224,15 +220,20 @@ static int wp_rsa_setup_mgf1_md(wp_RsaSigCtx* ctx, const char* mdName,
     WOLFPROV_ENTER(WP_LOG_COMP_RSA, "wp_rsa_setup_mgf1_md");
 
     if (mdName != NULL) {
-        OPENSSL_strlcpy(ctx->mgf1MdName, mdName, sizeof(ctx->mgf1MdName));
         mgf = wp_name_to_wc_mgf(ctx->libCtx, mdName, mdProps);
         if (mgf == WC_MGF1NONE) {
+            ok = 0;
+        }
+        /* Asked as a verify, so only FIPS v7 and later refuse SHA-1 here. */
+        if (ok && (mgf == WC_MGF1SHA1) &&
+                (!wp_fips_sig_md_ok(WC_HASH_TYPE_SHA, EVP_PKEY_OP_VERIFY))) {
             ok = 0;
         }
         if (ok && ctx->mgfSet && (ctx->mgf != mgf)) {
             ok = 0;
         }
         if (ok) {
+            OPENSSL_strlcpy(ctx->mgf1MdName, mdName, sizeof(ctx->mgf1MdName));
             ctx->mgf    = mgf;
             ctx->mgfSet = 1;
         }

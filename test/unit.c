@@ -422,6 +422,12 @@ TEST_CASE test_case[] = {
 #endif /* WP_HAVE_DH */
 #ifdef WP_HAVE_RSA
     TEST_DECL(test_rsa_sign_sha1, NULL),
+    #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+    TEST_DECL(test_rsa_verify_sha1, NULL),
+    #endif
+    #ifdef WP_HAVE_SHA256
+    TEST_DECL(test_rsa_pss_mgf1_reject_atomic, NULL),
+    #endif
     TEST_DECL(test_rsa_sign_verify_pkcs1, NULL),
     TEST_DECL(test_rsa_sign_verify_recover_pkcs1, NULL),
     TEST_DECL(test_rsa_verify_recover, NULL),
@@ -531,6 +537,9 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdsa_p256, NULL),
         TEST_DECL(test_ecdsa_verify_undersized_hash, NULL),
         TEST_DECL(test_ecdsa_verify_md_len_mismatch, NULL),
+        #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+        TEST_DECL(test_ecdsa_verify_sha1, NULL),
+        #endif
         TEST_DECL(test_ecdsa_setup_md_reject_atomic, NULL),
     #endif
     TEST_DECL(test_ec_decode, NULL),

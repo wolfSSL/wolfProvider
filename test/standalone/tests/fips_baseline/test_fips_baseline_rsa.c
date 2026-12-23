@@ -469,6 +469,15 @@ int test_rsa_restriction(void)
     TEST_INFO("    wolfProvider: %s", wolfprov_sha1_verified ? "VERIFIED" : "FAILED");
     TEST_INFO("    baseline:     %s", default_sha1_verified ? "VERIFIED" : "FAILED");
 
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    /* A FIPS v7 module does not approve SHA-1 for verifying either. */
+    if (wolfprov_sha1_verified || (!default_sha1_verified)) {
+        TEST_ERROR("    ✗ Expected only wolfProvider to block SHA1 verification");
+        goto cleanup;
+    }
+    TEST_INFO("    ✓ wolfProvider blocks SHA1 verification (FIPS v7)");
+#else
     if (wolfprov_sha1_verified != default_sha1_verified) {
         TEST_ERROR("    ✗ Providers behave differently for SHA1 verification!");
         goto cleanup;
@@ -487,6 +496,7 @@ int test_rsa_restriction(void)
         goto cleanup;
     }
     TEST_INFO("    ✓ Both providers correctly allow SHA1 verification (FIPS legacy compat)");
+#endif
 
     TEST_INFO("");
     TEST_INFO("✓ Both providers properly enforce RSA restrictions equivalently");

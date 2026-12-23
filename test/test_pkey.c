@@ -182,6 +182,72 @@ int test_pkey_verify(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
     return err;
 }
 
+/* Verify with wolfProvider a signature from OpenSSL, naming the digests.
+ * Returns TEST_VERIFY_OK, or TEST_VERIFY_MD_REFUSED or TEST_VERIFY_MGF1_REFUSED
+ * when naming that digest failed, or TEST_VERIFY_ERROR for anything else. */
+int test_verify_named_md(EVP_PKEY *pkey, int padMode, const EVP_MD *md,
+    const EVP_MD *mgf1Md, int preHashed)
+{
+    int res = TEST_VERIFY_ERROR;
+    int ok;
+    unsigned char msg[64];
+    unsigned char hash[EVP_MAX_MD_SIZE];
+    unsigned char sig[512];
+    size_t hashLen = 0;
+    size_t sigLen = sizeof(sig);
+    const char *mdName = EVP_MD_get0_name(md);
+    EVP_MD_CTX *mdCtx = EVP_MD_CTX_new();
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+    EVP_PKEY_CTX *pctx = ctx;
+
+    ok = (mdCtx != NULL) && (ctx != NULL) &&
+        (RAND_bytes(msg, sizeof(msg)) == 1) &&
+        (EVP_Q_digest(osslLibCtx, mdName, NULL, msg, sizeof(msg), hash,
+            &hashLen) == 1) &&
+        (test_digest_sign(pkey, osslLibCtx, msg, sizeof(msg), mdName, mgf1Md,
+            sig, &sigLen, padMode, RSA_PSS_SALTLEN_DIGEST) == 0);
+    if (ok && preHashed) {
+        ok = (EVP_PKEY_verify_init(ctx) == 1) && ((padMode == 0) ||
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, padMode) == 1));
+        if (ok && (EVP_PKEY_CTX_set_signature_md(ctx, md) != 1)) {
+            res = TEST_VERIFY_MD_REFUSED;
+            ok = 0;
+        }
+    }
+    else if (ok) {
+        if (EVP_DigestVerifyInit_ex(mdCtx, &pctx, mdName, wpLibCtx, NULL, pkey,
+                NULL) != 1) {
+            res = TEST_VERIFY_MD_REFUSED;
+            ok = 0;
+        }
+        ok = ok && ((padMode == 0) ||
+            (EVP_PKEY_CTX_set_rsa_padding(pctx, padMode) == 1));
+    }
+    if (ok && (padMode == RSA_PKCS1_PSS_PADDING)) {
+        ok = EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx,
+            RSA_PSS_SALTLEN_DIGEST) == 1;
+    }
+    if (ok && (mgf1Md != NULL) &&
+            (EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, mgf1Md) != 1)) {
+        res = TEST_VERIFY_MGF1_REFUSED;
+        ok = 0;
+    }
+    if (ok && preHashed) {
+        ok = EVP_PKEY_verify(ctx, sig, sigLen, hash, hashLen) == 1;
+    }
+    else if (ok) {
+        ok = EVP_DigestVerify(mdCtx, sig, sigLen, msg, sizeof(msg)) == 1;
+    }
+    if (ok) {
+        res = TEST_VERIFY_OK;
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_MD_CTX_free(mdCtx);
+
+    return res;
+}
+
 int test_pkey_verify_recover(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
     size_t hashLen, unsigned char *sig, size_t sigLen, int padMode)
 {

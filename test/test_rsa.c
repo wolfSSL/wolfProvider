@@ -812,9 +812,9 @@ int test_rsa_sign_sha1(void *data)
 
     (void)data;
 #if defined(HAVE_FIPS) || defined(HAVE_FIPS_VERSION)
-    /* Signing with wolfProvider should fail, but verifying with wolfProvider should
-     * succeed. In FIPS mode, we can only verify RSA signatures using SHA-1, not
-     * generate them. */
+    /* Signing with wolfProvider should fail in FIPS mode: SHA-1 is not for
+     * generating RSA signatures. Verifying succeeds, except that a FIPS v7 or
+     * later module does not approve SHA-1 for that either. */
     EVP_PKEY *pkey = NULL;
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
     const RSA *rsaKey = NULL;
@@ -849,8 +849,8 @@ int test_rsa_sign_sha1(void *data)
     }
     if (err == 0) {
         PRINT_MSG("Verify with wolfprovider");
-        err = test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), "SHA-1",
-                                NULL, rsaSig, rsaSigLen, 0, 0);
+        err = (test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), "SHA-1",
+            NULL, rsaSig, rsaSigLen, 0, 0) == 0) != TEST_SHA1_SIG_VERIFIES;
     }
     if (err == 0) {
         PRINT_MSG("Sign with wolfprovider");
@@ -866,6 +866,160 @@ int test_rsa_sign_sha1(void *data)
 
     return err;
 }
+
+#if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+/* Init a verify with an RSA-PSS key that its parameters restrict to md.
+ * Returns 1 when the init works, 0 when it is refused and -1 otherwise. */
+static int test_rsa_pss_key_verify_init(const EVP_MD *md)
+{
+    int res = -1;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, "RSA-PSS", NULL);
+
+    if ((ctx != NULL) && (EVP_PKEY_keygen_init(ctx) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 2048) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_pss_keygen_md(ctx, md) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_pss_keygen_mgf1_md(ctx, md) == 1) &&
+            (EVP_PKEY_keygen(ctx, &pkey) == 1)) {
+        EVP_PKEY_CTX_free(ctx);
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+        if (ctx != NULL) {
+            res = EVP_PKEY_verify_init(ctx) == 1;
+        }
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+
+    return res;
+}
+
+int test_rsa_verify_sha1(void *data)
+{
+    static const struct {
+        const char *name;
+        int padMode;
+        int sha1Md;
+        int sha1Mgf1;
+    } rows[] = {
+        { "PKCS #1 v1.5 with SHA-1", RSA_PKCS1_PADDING, 1, 0 },
+        { "PSS with SHA-1", RSA_PKCS1_PSS_PADDING, 1, 0 },
+        { "PSS with SHA-256 and SHA-1 for MGF1", RSA_PKCS1_PSS_PADDING, 0, 1 },
+    };
+    int err;
+    int res;
+    int expected;
+    int preHashed;
+    size_t i;
+    EVP_PKEY *pkey;
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = pkey == NULL;
+    for (i = 0; (err == 0) && (i < sizeof(rows) / sizeof(*rows)); i++) {
+        expected = TEST_VERIFY_OK;
+        if (!TEST_SHA1_SIG_VERIFIES) {
+            expected = rows[i].sha1Md ? TEST_VERIFY_MD_REFUSED :
+                TEST_VERIFY_MGF1_REFUSED;
+        }
+        for (preHashed = 0; (err == 0) && (preHashed < 2); preHashed++) {
+            PRINT_MSG("%s, %s", rows[i].name,
+                preHashed ? "EVP_PKEY_verify" : "EVP_DigestVerify");
+            res = test_verify_named_md(pkey, rows[i].padMode, EVP_sha256(),
+                NULL, preHashed);
+            if (res != TEST_VERIFY_OK) {
+                PRINT_ERR_MSG("SHA-256 did not verify beside: %s",
+                    rows[i].name);
+                err = 1;
+            }
+            if (err == 0) {
+                res = test_verify_named_md(pkey, rows[i].padMode,
+                    rows[i].sha1Md ? EVP_sha1() : EVP_sha256(),
+                    rows[i].sha1Mgf1 ? EVP_sha1() : NULL, preHashed);
+                if (res != expected) {
+                    PRINT_ERR_MSG("Verify gave %d, expected %d: %s", res,
+                        expected, rows[i].name);
+                    err = 1;
+                }
+            }
+            ERR_clear_error();
+        }
+    }
+    if ((err == 0) && (test_rsa_pss_key_verify_init(EVP_sha256()) != 1)) {
+        PRINT_ERR_MSG("A key restricted to SHA-256 did not init a verify");
+        err = 1;
+    }
+    if (err == 0) {
+        res = test_rsa_pss_key_verify_init(EVP_sha1());
+        if (res != TEST_SHA1_SIG_VERIFIES) {
+            PRINT_ERR_MSG("A key restricted to SHA-1 gave %d at verify init",
+                res);
+            err = 1;
+        }
+        ERR_clear_error();
+    }
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA1 && WP_HAVE_SHA256 */
+
+#ifdef WP_HAVE_SHA256
+/* A refused MGF1 digest must leave the one already set in place. */
+int test_rsa_pss_mgf1_reject_atomic(void *data)
+{
+    int err;
+    char name[64] = "";
+    EVP_PKEY *pkey;
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_MD *md = NULL;
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = pkey == NULL;
+    if (err == 0) {
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+        err = ctx == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_verify_init(ctx) != 1) ||
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) <= 0) ||
+            (EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0) ||
+            (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_sha256()) <= 0);
+    }
+    if ((err == 0) && (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_md5()) > 0)) {
+        PRINT_ERR_MSG("MD5 was accepted as the MGF1 digest");
+        err = 1;
+    }
+#if defined(WP_HAVE_SHA1) && !TEST_SHA1_SIG_VERIFIES
+    if ((err == 0) && (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_sha1()) > 0)) {
+        PRINT_ERR_MSG("SHA-1 was accepted as the MGF1 digest");
+        err = 1;
+    }
+#endif
+    if (err == 0) {
+        err = EVP_PKEY_CTX_get_rsa_mgf1_md_name(ctx, name, sizeof(name)) <= 0;
+    }
+    if (err == 0) {
+        md = EVP_MD_fetch(wpLibCtx, name, NULL);
+        if ((md == NULL) || (!EVP_MD_is_a(md, "SHA256"))) {
+            PRINT_ERR_MSG("MGF1 digest reads as %s after a refusal", name);
+            err = 1;
+        }
+    }
+    ERR_clear_error();
+
+    EVP_MD_free(md);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA256 */
 
 int test_rsa_sign_verify_pkcs1(void *data)
 {

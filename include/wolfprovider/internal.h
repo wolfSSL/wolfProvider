@@ -252,6 +252,7 @@ int wp_name_to_nid(OSSL_LIB_CTX* libCtx, const char* name, const char* propQ);
 enum wc_HashType wp_name_to_wc_hash_type(OSSL_LIB_CTX* libCtx, const char* name,
     const char* propQ);
 enum wc_HashType wp_nid_to_wc_hash_type(int nid);
+int wp_fips_sig_md_ok(enum wc_HashType hashType, int op);
 int wp_name_to_wc_mgf(OSSL_LIB_CTX* libCtx, const char* name,
     const char* propQ);
 int wp_mgf1_from_hash(int nid);
