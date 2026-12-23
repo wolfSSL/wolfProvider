@@ -70,8 +70,8 @@
 #endif
 
 /* KBKDF, KRB5KDF and AES-CBC-CTS are built here on wolfCrypt's HMAC, CMAC and
- * AES-CBC, outside the FIPS module boundary. A FIPS build that defines
- * WP_FIPS_MODULE_ONLY leaves them out. */
+ * AES-CBC, outside the FIPS module boundary, and PKCS12KDF has no FIPS
+ * service. A FIPS build that defines WP_FIPS_MODULE_ONLY leaves them out. */
 #if defined(WP_FIPS_MODULE_ONLY) && !defined(HAVE_FIPS)
     #undef WP_FIPS_MODULE_ONLY
 #endif
@@ -183,6 +183,9 @@
 #endif
 #ifndef NO_PWDBASED
     #define WP_HAVE_PBE
+    #ifndef WP_FIPS_MODULE_ONLY
+        #define WP_HAVE_PKCS12KDF
+    #endif
 #endif
 #ifdef WOLFSSL_WOLFSSH
     #define WP_HAVE_SSHKDF

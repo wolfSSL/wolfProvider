@@ -178,6 +178,22 @@ static int test_fips_kdf_digest(const char* name, const char* deniedDigest)
 }
 #endif
 
+#if defined(WP_HAVE_PBE) && !defined(WP_FIPS_MODULE_ONLY)
+/* PKCS12KDF stays offered unless the build defines WP_FIPS_MODULE_ONLY. */
+static int test_fips_pkcs12kdf_offered(void)
+{
+    EVP_KDF* kdf = EVP_KDF_fetch(wpLibCtx, "PKCS12KDF", "provider=wolfprov");
+    int err = 0;
+
+    if ((kdf == NULL) || (EVP_KDF_get0_provider(kdf) != wpProv)) {
+        PRINT_ERR_MSG("PKCS12KDF is missing from a FIPS build");
+        err = 1;
+    }
+    EVP_KDF_free(kdf);
+    return err;
+}
+#endif
+
 int test_fips_legacy_kdfs(void* data)
 {
     int err = 0;
@@ -193,6 +209,11 @@ int test_fips_legacy_kdfs(void* data)
 #ifdef WP_HAVE_TLS1_PRF
     if (!err) {
         err = test_fips_kdf_digest("TLS1-PRF", "MD5-SHA1");
+    }
+#endif
+#if defined(WP_HAVE_PBE) && !defined(WP_FIPS_MODULE_ONLY)
+    if (!err) {
+        err = test_fips_pkcs12kdf_offered();
     }
 #endif
     return err;
@@ -355,7 +376,7 @@ int test_fips_module_only(void* data)
     static const char* const ciphers[] = {
         "AES-128-CBC-CTS", "AES-192-CBC-CTS", "AES-256-CBC-CTS"
     };
-    static const char* const kdfs[] = { "KBKDF", "KRB5KDF" };
+    static const char* const kdfs[] = { "KBKDF", "KRB5KDF", "PKCS12KDF" };
 #ifdef WP_HAVE_AESCBC
     static const char* const kept[] = {
         "AES-128-CBC", "AES-192-CBC", "AES-256-CBC"

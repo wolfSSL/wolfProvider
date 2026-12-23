@@ -93,7 +93,8 @@ jobs:
             openssl_ref: ${{ needs.discover_versions.outputs.openssl_latest_ref }}
             wolfssl_extra_opts: '--enable-des3'
             wolfprov_cflags: ''
-          # Leaves KBKDF, KRB5KDF and AES-CBC-CTS out; runs test_fips_module_only
+          # Leaves KBKDF, KRB5KDF, AES-CBC-CTS and PKCS12KDF out; runs
+          # test_fips_module_only
           - wolfssl_bundle_ref: ${{ needs.discover_versions.outputs.fips_ready_latest }}
             openssl_ref: ${{ needs.discover_versions.outputs.openssl_latest_ref }}
             wolfssl_extra_opts: ''

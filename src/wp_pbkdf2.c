@@ -398,6 +398,7 @@ const OSSL_DISPATCH wp_kdf_pbkdf2_functions[] = {
 };
 
 
+#ifdef WP_HAVE_PKCS12KDF
 /*
  * PKCS12 PBKDF-2
  */
@@ -526,6 +527,7 @@ const OSSL_DISPATCH wp_kdf_pkcs12_functions[] = {
     { OSSL_FUNC_KDF_GET_CTX_PARAMS,      (DFUNC)wp_kdf_pbkdf2_get_ctx_params  },
     { 0, NULL }
 };
+#endif /* WP_HAVE_PKCS12KDF */
 
 #endif
 

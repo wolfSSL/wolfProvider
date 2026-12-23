@@ -328,9 +328,10 @@ code and may change before the module is validated.
 
 KBKDF, KRB5KDF and AES-CBC-CTS are implemented in wolfProvider on top of
 wolfCrypt's HMAC, CMAC and AES-CBC. The primitives run in the FIPS module, but
-the three algorithms are outside the v7 module boundary. A v7 build that must
-offer only the services of the module needs `WP_FIPS_MODULE_ONLY` defined when
-building wolfProvider:
+the three algorithms are outside the v7 module boundary. PKCS12KDF calls a
+wolfCrypt function that is not a service of any FIPS module version. A v7 build
+that must offer only the services of the module needs `WP_FIPS_MODULE_ONLY`
+defined when building wolfProvider:
 
 ```bash
 # Build script
@@ -343,17 +344,22 @@ WOLFPROV_CONFIG_CFLAGS="-DWP_FIPS_MODULE_ONLY" \
     --enable-replace-default CFLAGS="-DWP_FIPS_MODULE_ONLY"
 ```
 
-With the flag defined, these names are not registered and cannot be fetched:
+With the flag defined, wolfProvider does not register these names and they
+cannot be fetched from it:
 
 | Algorithm | Names |
 |-----------|-------|
 | AES-CBC-CTS | AES-128-CBC-CTS, AES-192-CBC-CTS, AES-256-CBC-CTS |
 | KBKDF | KBKDF |
 | KRB5KDF | KRB5KDF |
+| PKCS12KDF | PKCS12KDF |
 
-The flag is not set automatically. Kerberos needs all three algorithms, so they
-stay available in a FIPS build unless the flag is defined. It has no effect in
-a build without FIPS.
+Another provider loaded in the same library context can still offer them.
+
+The flag is not set automatically. Kerberos needs KBKDF, KRB5KDF and
+AES-CBC-CTS, and OpenSSL uses PKCS12KDF for the MAC of a PKCS #12 file, so all
+four stay available in a FIPS build unless the flag is defined. It has no
+effect in a build without FIPS.
 
 ---
 

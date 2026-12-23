@@ -600,7 +600,7 @@ static const OSSL_ALGORITHM wolfprov_kdfs[] = {
     { WP_NAMES_PBKDF2, WOLFPROV_PROPERTIES, wp_kdf_pbkdf2_functions,
       "" },
 #endif
-#ifndef NO_PWDBASED
+#ifdef WP_HAVE_PKCS12KDF
     { WP_NAMES_PKCS12KDF, WOLFPROV_PROPERTIES, wp_kdf_pkcs12_functions,
       "" },
 #endif

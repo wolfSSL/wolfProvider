@@ -67,6 +67,7 @@ static int test_kdf_derive(OSSL_LIB_CTX* libCtx, const char* name,
     return err;
 }
 
+#ifdef WP_HAVE_PKCS12KDF
 /* Derive a PKCS12KDF key with the given iteration count on one provider. */
 static int pkcs12_derive(OSSL_LIB_CTX* libCtx, uint64_t iter,
     unsigned char* out, size_t outLen, int* deriveRet)
@@ -150,6 +151,8 @@ static int test_pkcs12_kdf(void)
 
     return err;
 }
+
+#endif /* WP_HAVE_PKCS12KDF */
 
 /* Derive a PBKDF2 key on one provider, optionally setting the PKCS5 param. */
 static int pbkdf2_derive(OSSL_LIB_CTX* libCtx, uint64_t iter,
@@ -314,6 +317,7 @@ static int test_pbkdf2_iter_truncation(void)
     return err;
 }
 
+#ifdef WP_HAVE_PKCS12KDF
 /* PKCS12KDF must reject a diversifier id outside the RFC 7292 {1,2,3} range. */
 static int test_pkcs12_bad_id(void)
 {
@@ -347,12 +351,15 @@ static int test_pkcs12_bad_id(void)
     return err;
 }
 
+#endif /* WP_HAVE_PKCS12KDF */
+
 int test_pbkdf2(void *data)
 {
     int err = 0;
 
     (void)data;
 
+#ifdef WP_HAVE_PKCS12KDF
     PRINT_MSG("PKCS12KDF OpenSSL vs wolfProvider");
     err = test_pkcs12_kdf();
 
@@ -360,6 +367,7 @@ int test_pbkdf2(void *data)
         PRINT_MSG("PKCS12KDF invalid diversifier id");
         err = test_pkcs12_bad_id();
     }
+#endif
 
     if (err == 0) {
         PRINT_MSG("PBKDF2 OpenSSL vs wolfProvider");
