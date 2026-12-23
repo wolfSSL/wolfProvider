@@ -96,6 +96,11 @@ void print_buffer(const char *desc, const unsigned char *buffer, size_t len);
 #define TEST_DECL(func, data)        { #func, func, data, 0, 0, 0 }
 #endif
 
+/* A FIPS build refuses an HMAC key under 112 bits unless it opts out. */
+#if defined(HAVE_FIPS) && !defined(WP_ALLOW_NON_FIPS)
+    #define TEST_HMAC_SHORT_KEY_REFUSED
+#endif
+
 #ifndef CERTS_DIR
 #define CERTS_DIR "./certs"
 #endif
@@ -181,6 +186,7 @@ int test_digest_multi_update(void *data);
 #ifdef WP_HAVE_HMAC
 int test_hmac_create(void *data);
 int test_hmac_key_no_digest(void *data);
+int test_hmac_short_key(void *data);
 int test_hmac_multi_update(void *data);
 int test_hmac_reinit(void *data);
 int test_hmac_dup(void *data);
@@ -219,6 +225,7 @@ int test_hkdf_dup(void *data);
 
 #ifdef WP_HAVE_KBKDF
 int test_kbkdf(void *data);
+int test_kbkdf_hmac_key_len(void *data);
 #endif
 #ifdef WP_HAVE_KRB5KDF
 int test_krb5kdf(void *data);
