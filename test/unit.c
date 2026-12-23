@@ -188,6 +188,9 @@ TEST_CASE test_case[] = {
 #endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
+#ifdef WC_HAVE_FIPS_INDICATOR
+    TEST_DECL(test_fips_v7_rejections, NULL),
+#endif
 #ifdef WP_HAVE_SHA1
     TEST_DECL(test_sha, NULL),
 #endif
@@ -511,12 +514,15 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdh_invalid_curve_peer, NULL),
         #endif
         TEST_DECL(test_ecdh_p256, NULL),
-        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
+        /* A FIPS v7 module refuses the X9.63 KDF: test_fips_v7_rejections. */
+        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_x963_kdf, NULL),
         #endif
         #if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
             defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && \
-            !defined(OPENSSL_NO_CMS)
+            !defined(OPENSSL_NO_CMS) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_cms_kari, NULL),
         #endif
     #endif

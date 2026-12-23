@@ -25,6 +25,328 @@
 #include <openssl/pkcs12.h>
 #include <openssl/proverr.h>
 
+#ifdef WC_HAVE_FIPS_INDICATOR
+
+/* Operations a FIPS v7 module completes but reports as not approved. */
+enum {
+    FIPS_V7_GCM_ENCRYPT,
+    FIPS_V7_GCM_DECRYPT,
+    FIPS_V7_GMAC,
+    FIPS_V7_HKDF_EXPAND,
+    FIPS_V7_TLS13_KDF_EXPAND,
+    FIPS_V7_PBKDF2,
+    FIPS_V7_ECDH
+};
+
+typedef struct FipsV7Row {
+    const char* name;
+    size_t refused;
+    size_t approved;
+    int op;
+} FipsV7Row;
+
+static void test_fips_v7_fill(unsigned char* buf, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++) {
+        buf[i] = (unsigned char)(i + 1);
+    }
+}
+
+#ifdef WP_HAVE_AESGCM
+/* Returns 1 when wolfProvider completed the operation and 0 when it refused
+ * it. Returns -1 for anything else, such as a failed setup or wrong output. */
+static int test_fips_v7_aes_gcm(int enc, size_t ivLen)
+{
+    EVP_CIPHER* oCipher = EVP_CIPHER_fetch(osslLibCtx, "AES-256-GCM", NULL);
+    EVP_CIPHER* wCipher = EVP_CIPHER_fetch(wpLibCtx, "AES-256-GCM",
+        "provider=wolfprov");
+    EVP_CIPHER_CTX* oCtx = EVP_CIPHER_CTX_new();
+    EVP_CIPHER_CTX* wCtx = EVP_CIPHER_CTX_new();
+    unsigned char key[32], iv[12], msg[16], ct[16], tag[16], out[32];
+    int len = 0, fin = 0, res = -1;
+
+    test_fips_v7_fill(key, sizeof(key));
+    test_fips_v7_fill(iv, sizeof(iv));
+    test_fips_v7_fill(msg, sizeof(msg));
+    if ((oCipher != NULL) && (wCipher != NULL) && (oCtx != NULL) &&
+            (wCtx != NULL) &&
+            (EVP_EncryptInit_ex2(oCtx, oCipher, NULL, NULL, NULL) == 1) &&
+            (EVP_CIPHER_CTX_ctrl(oCtx, EVP_CTRL_AEAD_SET_IVLEN, (int)ivLen,
+                NULL) == 1) &&
+            (EVP_EncryptInit_ex2(oCtx, NULL, key, iv, NULL) == 1) &&
+            (EVP_EncryptUpdate(oCtx, ct, &len, msg, sizeof(msg)) == 1) &&
+            (EVP_EncryptFinal_ex(oCtx, ct + len, &fin) == 1) &&
+            (EVP_CIPHER_CTX_ctrl(oCtx, EVP_CTRL_AEAD_GET_TAG, sizeof(tag),
+                tag) == 1) &&
+            (EVP_CipherInit_ex2(wCtx, wCipher, NULL, NULL, enc, NULL) == 1) &&
+            (EVP_CIPHER_CTX_ctrl(wCtx, EVP_CTRL_AEAD_SET_IVLEN, (int)ivLen,
+                NULL) == 1) &&
+            (enc || (EVP_CIPHER_CTX_ctrl(wCtx, EVP_CTRL_AEAD_SET_TAG,
+                sizeof(tag), tag) == 1))) {
+        res = (EVP_CipherInit_ex2(wCtx, NULL, key, iv, enc, NULL) == 1) &&
+            (EVP_CipherUpdate(wCtx, out, &len, enc ? msg : ct,
+                sizeof(msg)) == 1) &&
+            (EVP_CipherFinal_ex(wCtx, out + len, &fin) == 1);
+        if ((res == 1) && (memcmp(out, enc ? ct : msg, sizeof(msg)) != 0)) {
+            res = -1;
+        }
+    }
+
+    EVP_CIPHER_CTX_free(wCtx);
+    EVP_CIPHER_CTX_free(oCtx);
+    EVP_CIPHER_free(wCipher);
+    EVP_CIPHER_free(oCipher);
+    return res;
+}
+#endif
+
+#ifdef WP_HAVE_GMAC
+static int test_fips_v7_gmac(size_t ivLen)
+{
+    EVP_MAC* mac = EVP_MAC_fetch(wpLibCtx, "GMAC", "provider=wolfprov");
+    EVP_MAC_CTX* ctx = NULL;
+    OSSL_PARAM params[3];
+    char cipher[] = "AES-256-GCM";
+    unsigned char key[32], iv[12], msg[16], tag[16];
+    size_t tagLen = 0;
+    int res = -1;
+
+    test_fips_v7_fill(key, sizeof(key));
+    test_fips_v7_fill(iv, sizeof(iv));
+    test_fips_v7_fill(msg, sizeof(msg));
+    if (mac != NULL) {
+        ctx = EVP_MAC_CTX_new(mac);
+    }
+    if (ctx != NULL) {
+        params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_CIPHER,
+            cipher, 0);
+        params[1] = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_IV, iv,
+            ivLen);
+        params[2] = OSSL_PARAM_construct_end();
+        if ((EVP_MAC_init(ctx, key, sizeof(key), params) == 1) &&
+                (EVP_MAC_update(ctx, msg, sizeof(msg)) == 1)) {
+            res = EVP_MAC_final(ctx, tag, &tagLen, sizeof(tag)) == 1;
+        }
+    }
+
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return res;
+}
+#endif
+
+#ifdef WP_HAVE_HKDF
+/* Expand only. TLS13-KDF takes a prefix, label and data in place of info. */
+static int test_fips_v7_hkdf_expand(int tls13, size_t keyLen)
+{
+    EVP_KDF* kdf = EVP_KDF_fetch(wpLibCtx, tls13 ? "TLS13-KDF" : "HKDF",
+        "provider=wolfprov");
+    EVP_KDF_CTX* ctx = NULL;
+    OSSL_PARAM params[7];
+    size_t n = 0;
+    char mode[] = "EXPAND_ONLY";
+    char digest[] = "SHA256";
+    unsigned char prefix[] = "tls13 ";
+    unsigned char label[] = "derived";
+    unsigned char key[32], data[32], out[32];
+    int res = -1;
+
+    test_fips_v7_fill(key, sizeof(key));
+    test_fips_v7_fill(data, sizeof(data));
+    if (kdf != NULL) {
+        ctx = EVP_KDF_CTX_new(kdf);
+    }
+    if (ctx != NULL) {
+        params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_MODE,
+            mode, 0);
+        params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+            digest, 0);
+        params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY,
+            key, keyLen);
+        if (tls13) {
+            params[n++] = OSSL_PARAM_construct_octet_string(
+                OSSL_KDF_PARAM_PREFIX, prefix, sizeof(prefix) - 1);
+            params[n++] = OSSL_PARAM_construct_octet_string(
+                OSSL_KDF_PARAM_LABEL, label, sizeof(label) - 1);
+            params[n++] = OSSL_PARAM_construct_octet_string(
+                OSSL_KDF_PARAM_DATA, data, sizeof(data));
+        }
+        else {
+            params[n++] = OSSL_PARAM_construct_octet_string(
+                OSSL_KDF_PARAM_INFO, data, sizeof(data));
+        }
+        params[n] = OSSL_PARAM_construct_end();
+        if (EVP_KDF_CTX_set_params(ctx, params) == 1) {
+            res = EVP_KDF_derive(ctx, out, sizeof(out), NULL) == 1;
+        }
+    }
+
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+    return res;
+}
+#endif
+
+#ifdef WP_HAVE_PBE
+static int test_fips_v7_pbkdf2(size_t saltLen)
+{
+    EVP_KDF* kdf = EVP_KDF_fetch(wpLibCtx, "PBKDF2", "provider=wolfprov");
+    EVP_KDF_CTX* ctx = NULL;
+    OSSL_PARAM params[5];
+    char digest[] = "SHA256";
+    unsigned char password[16], salt[16], out[32];
+    uint64_t iterations = 1000;
+    int res = -1;
+
+    test_fips_v7_fill(password, sizeof(password));
+    test_fips_v7_fill(salt, sizeof(salt));
+    if (kdf != NULL) {
+        ctx = EVP_KDF_CTX_new(kdf);
+    }
+    if (ctx != NULL) {
+        params[0] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+            digest, 0);
+        params[1] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD,
+            password, sizeof(password));
+        params[2] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT,
+            salt, saltLen);
+        params[3] = OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_ITER,
+            &iterations);
+        params[4] = OSSL_PARAM_construct_end();
+        if (EVP_KDF_CTX_set_params(ctx, params) == 1) {
+            res = EVP_KDF_derive(ctx, out, sizeof(out), NULL) == 1;
+        }
+    }
+
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+    return res;
+}
+#endif
+
+#if defined(WP_HAVE_ECDH) && defined(WP_HAVE_EC_P256) && defined(HAVE_X963_KDF)
+#define TEST_FIPS_V7_ECDH_X963
+/* Only the derive is judged: the KDF settings must be taken first. */
+static int test_fips_v7_ecdh(int x963)
+{
+    EVP_PKEY* key = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "EC", "P-256");
+    EVP_PKEY* peer = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "EC", "P-256");
+    EVP_PKEY_CTX* ctx = NULL;
+    unsigned char out[32];
+    size_t outLen = sizeof(out);
+    int res = -1;
+
+    if ((key != NULL) && (peer != NULL)) {
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, key, NULL);
+    }
+    if ((ctx != NULL) && (EVP_PKEY_derive_init(ctx) == 1) &&
+            (EVP_PKEY_derive_set_peer(ctx, peer) == 1) &&
+            (!x963 || ((EVP_PKEY_CTX_set_ecdh_kdf_type(ctx,
+                EVP_PKEY_ECDH_KDF_X9_63) == 1) &&
+            (EVP_PKEY_CTX_set_ecdh_kdf_md(ctx, EVP_sha256()) == 1) &&
+            (EVP_PKEY_CTX_set_ecdh_kdf_outlen(ctx,
+                (int)sizeof(out)) == 1)))) {
+        res = EVP_PKEY_derive(ctx, out, &outLen) == 1;
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(peer);
+    EVP_PKEY_free(key);
+    return res;
+}
+#endif
+
+static int test_fips_v7_run(int op, size_t arg)
+{
+    int res = -1;
+
+    switch (op) {
+#ifdef WP_HAVE_AESGCM
+        case FIPS_V7_GCM_ENCRYPT:
+            res = test_fips_v7_aes_gcm(1, arg);
+            break;
+        case FIPS_V7_GCM_DECRYPT:
+            res = test_fips_v7_aes_gcm(0, arg);
+            break;
+#endif
+#ifdef WP_HAVE_GMAC
+        case FIPS_V7_GMAC:
+            res = test_fips_v7_gmac(arg);
+            break;
+#endif
+#ifdef WP_HAVE_HKDF
+        case FIPS_V7_HKDF_EXPAND:
+            res = test_fips_v7_hkdf_expand(0, arg);
+            break;
+        case FIPS_V7_TLS13_KDF_EXPAND:
+            res = test_fips_v7_hkdf_expand(1, arg);
+            break;
+#endif
+#ifdef WP_HAVE_PBE
+        case FIPS_V7_PBKDF2:
+            res = test_fips_v7_pbkdf2(arg);
+            break;
+#endif
+#ifdef TEST_FIPS_V7_ECDH_X963
+        case FIPS_V7_ECDH:
+            res = test_fips_v7_ecdh((int)arg);
+            break;
+#endif
+        default:
+            break;
+    }
+
+    return res;
+}
+
+/* Each row must fail with the first value and work with the second. Nothing
+ * in wolfProvider refuses these: the not approved result is the failure. */
+int test_fips_v7_rejections(void* data)
+{
+    static const FipsV7Row rows[] = {
+#ifdef WP_HAVE_AESGCM
+        { "AES-GCM encryption with a 64-bit IV", 8, 12, FIPS_V7_GCM_ENCRYPT },
+        { "AES-GCM decryption with a 64-bit IV", 8, 12, FIPS_V7_GCM_DECRYPT },
+#endif
+#ifdef WP_HAVE_GMAC
+        { "GMAC with a 64-bit IV", 8, 12, FIPS_V7_GMAC },
+#endif
+#ifdef WP_HAVE_HKDF
+        { "HKDF expand with a 104-bit key", 13, 14, FIPS_V7_HKDF_EXPAND },
+        { "TLS13-KDF expand with a 104-bit key", 13, 14,
+          FIPS_V7_TLS13_KDF_EXPAND },
+#endif
+#ifdef WP_HAVE_PBE
+        { "PBKDF2 with a 120-bit salt", 15, 16, FIPS_V7_PBKDF2 },
+#endif
+#ifdef TEST_FIPS_V7_ECDH_X963
+        { "ECDH with the X9.63 KDF", 1, 0, FIPS_V7_ECDH },
+#endif
+        { NULL, 0, 0, 0 }
+    };
+    size_t i;
+    int err = 0;
+
+    (void)data;
+    for (i = 0; rows[i].name != NULL; i++) {
+        if (test_fips_v7_run(rows[i].op, rows[i].approved) != 1) {
+            PRINT_ERR_MSG("FIPS v7 approved form failed for: %s",
+                rows[i].name);
+            err = 1;
+        }
+        if (test_fips_v7_run(rows[i].op, rows[i].refused) != 0) {
+            PRINT_ERR_MSG("FIPS v7 did not refuse: %s", rows[i].name);
+            err = 1;
+        }
+        ERR_clear_error();
+    }
+
+    return err;
+}
+#endif /* WC_HAVE_FIPS_INDICATOR */
+
 #ifdef WP_FIPS_DENY_LEGACY
 
 /* Run first: a successful fetch must not leave errors from other algorithms

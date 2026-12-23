@@ -48,6 +48,9 @@
 
 /* Parse wolfSSL's AES_BLOCK_SIZE enum before the fallback macro can shadow it. */
 #include <wolfssl/wolfcrypt/aes.h>
+#ifdef HAVE_FIPS
+    #include <wolfssl/wolfcrypt/fips.h>
+#endif
 #ifndef AES_BLOCK_SIZE
     #define AES_BLOCK_SIZE 16
 #endif
@@ -117,6 +120,7 @@ typedef struct TEST_CASE {
 
 int test_logging(void *data);
 int test_ct_masks(void *data);
+int test_fips_v7_rejections(void *data);
 int test_fips_legacy_algorithms(void *data);
 int test_fips_legacy_kdfs(void *data);
 int test_fips_legacy_key_decrypt(void *data);
