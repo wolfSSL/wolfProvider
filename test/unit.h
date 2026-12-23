@@ -96,6 +96,11 @@ void print_buffer(const char *desc, const unsigned char *buffer, size_t len);
 #define TEST_DECL(func, data)        { #func, func, data, 0, 0, 0 }
 #endif
 
+/* A FIPS build refuses an HMAC key under 112 bits unless it opts out. */
+#if defined(HAVE_FIPS) && !defined(WP_ALLOW_NON_FIPS)
+    #define TEST_HMAC_SHORT_KEY_REFUSED
+#endif
+
 #ifndef CERTS_DIR
 #define CERTS_DIR "./certs"
 #endif

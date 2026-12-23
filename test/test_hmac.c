@@ -230,7 +230,7 @@ int test_hmac_create(void *data)
 
     PRINT_MSG("Testing with SHA1");
     ret = test_hmac_create_helper(data, "SHA-1", pswd, sizeof(pswd));
-#ifndef HAVE_FIPS
+#ifndef TEST_HMAC_SHORT_KEY_REFUSED
     if (ret == 0) {
         PRINT_MSG("Testing with SHA1, 0 length key");
         ret = test_hmac_create_helper(data, "SHA-1", pswd, 0);
@@ -360,7 +360,7 @@ static int test_hmac_no_key(unsigned char* key, int keyLen)
         PRINT_ERR_MSG("HMAC init worked with no key");
         err = 1;
     }
-#ifdef HAVE_FIPS
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
     if (err == 0) {
         err = EVP_MAC_init(ctx, key, keyLen, params) != 1;
     }
@@ -412,7 +412,7 @@ int test_hmac_short_key(void *data)
 {
     int err;
     unsigned char key[14];
-#ifdef HAVE_FIPS
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
     unsigned char msg[] = "Test message";
     unsigned char mac[64];
     int macLen = sizeof(mac);
@@ -422,7 +422,7 @@ int test_hmac_short_key(void *data)
 
     PRINT_MSG("Testing with a 112-bit key");
     err = test_hmac_create_helper(data, "SHA-256", key, sizeof(key));
-#ifdef HAVE_FIPS
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
     if (err == 0) {
         PRINT_MSG("Testing a 104-bit key is refused");
         if (test_mac_gen_mac(wpLibCtx, "SHA-256", "HMAC", key,

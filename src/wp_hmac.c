@@ -147,9 +147,10 @@ static int wp_hmac_set_key(wp_HmacCtx* macCtx, const unsigned char* key,
     }
 
     if (ok) {
-        macCtx->keyLen = keyLen;
+        macCtx->keyLen = wp_hmac_wc_key_len(keyLen);
         /* An empty key is valid, but an allocation of 0 bytes returns NULL. */
-        macCtx->key = OPENSSL_secure_malloc((keyLen > 0) ? keyLen : 1);
+        macCtx->key = OPENSSL_secure_zalloc(
+            (macCtx->keyLen > 0) ? macCtx->keyLen : 1);
         if (macCtx->key == NULL) {
             ok = 0;
         }

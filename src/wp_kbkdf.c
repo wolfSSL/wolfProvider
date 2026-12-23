@@ -233,10 +233,20 @@ static int wp_kdf_kbkdf_set_ctx_params(wp_KbkdfCtx* ctx,
         if (ok) {
             p = OSSL_PARAM_locate((OSSL_PARAM*)params, OSSL_KDF_PARAM_KEY);
             if ((p != NULL) && (p->data != NULL)) {
+                size_t bufSz = wp_hmac_wc_key_len(p->data_size);
+
                 OPENSSL_clear_free(ctx->key, ctx->keySz);
-                ctx->key = NULL;
-                if (!OSSL_PARAM_get_octet_string(p, (void**)&ctx->key, 0,
-                        &ctx->keySz)) {
+                ctx->keySz = 0;
+                /* Sized for HMAC, which may be given a zero padded key. */
+                ctx->key = OPENSSL_zalloc((bufSz > 0) ? bufSz : 1);
+                if (ctx->key == NULL) {
+                    ok = 0;
+                }
+                else if (!OSSL_PARAM_get_octet_string(p, (void**)&ctx->key,
+                        bufSz, &ctx->keySz)) {
+                    OPENSSL_free(ctx->key);
+                    ctx->key = NULL;
+                    ctx->keySz = 0;
                     ok = 0;
                 }
             }
@@ -396,7 +406,7 @@ static int wp_kbkdf_init_mac(wp_KbkdfCtx* ctx, unsigned char* key,
 #ifdef WP_HAVE_HMAC
         case WP_MAC_TYPE_HMAC:
             rc = wc_HmacSetKey(&ctx->hmacCtx, ctx->hashType, key,
-                (word32)keyLen);
+                (word32)wp_hmac_wc_key_len(keyLen));
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_HmacSetKey", rc);
                 wc_HmacFree(&ctx->hmacCtx);

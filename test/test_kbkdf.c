@@ -779,7 +779,7 @@ static int test_kbkdf_hmac_match(const unsigned char* key, size_t keyLen)
     return err;
 }
 
-#ifdef HAVE_FIPS
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
 /* The context must still derive after it has refused a key. */
 static int test_kbkdf_hmac_refused(const unsigned char* key)
 {
@@ -830,7 +830,7 @@ int test_kbkdf_hmac_key_len(void *data)
 
     PRINT_MSG("Testing KBKDF HMAC with a 112-bit key");
     err = test_kbkdf_hmac_match(key, 14);
-#ifdef HAVE_FIPS
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
     if (err == 0) {
         PRINT_MSG("Testing KBKDF HMAC refuses a 104-bit key");
         err = test_kbkdf_hmac_refused(key);
