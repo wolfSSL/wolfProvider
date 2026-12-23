@@ -1261,10 +1261,62 @@ int wp_encrypt_key_pkcs8(WOLFPROV_CTX* provCtx, int cipher,
 #endif
 }
 
+/**
+ * Check whether a FIPS build allows a PBKDF2 iteration count.
+ *
+ * A FIPS v7 or later module leaves the floor of 1,000 to its caller.
+ *
+ * @param [in] iterations  Iteration count.
+ * @return  1 when the count is allowed.
+ * @return  0 when the count is refused.
+ */
+int wp_fips_pbkdf2_iter_ok(uint64_t iterations)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (iterations < WP_FIPS_PBKDF2_MIN_ITERATIONS) {
+        ok = 0;
+    }
+#else
+    (void)iterations;
+#endif
+
+    return ok;
+}
+
+/**
+ * Check whether a FIPS build allows the PBKDF2 salt length of an encrypted key.
+ *
+ * wolfCrypt decrypts a key whose salt a FIPS v7 or later module reports as too
+ * short, so no error reaches wolfProvider.
+ *
+ * @param [in] saltLen  Salt length in bytes.
+ * @return  1 when the length is allowed.
+ * @return  0 when the length is refused.
+ */
+int wp_fips_pbkdf2_salt_ok(size_t saltLen)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (saltLen < WP_FIPS_PBKDF2_MIN_SALT_LEN) {
+        ok = 0;
+    }
+#else
+    (void)saltLen;
+#endif
+
+    return ok;
+}
+
 #ifdef WP_FIPS_DENY_LEGACY
 /**
  * Check encryption metadata before wolfCrypt can decrypt a key directly.
- * Allow PBES2/PBKDF2 with AES-CBC and a SHA-based PRF.
+ * Allow PBES2/PBKDF2 with AES-CBC and a SHA-based PRF. A FIPS v7 or later
+ * build also needs a salt of 128 bits and 1,000 iterations.
  *
  * @param [in] data  DER-encoded EncryptedPrivateKeyInfo.
  * @param [in] len   Length of the DER encoding in bytes.
@@ -1277,6 +1329,9 @@ int wp_check_fips_pkcs8(const unsigned char* data, word32 len)
     X509_SIG* epki = NULL;
     PBE2PARAM* pbe = NULL;
     PBKDF2PARAM* kdf = NULL;
+    uint64_t iterations = 0;
+    size_t saltLen = 0;
+    int reason = PROV_R_NOT_SUPPORTED;
     int nid, ok = 0;
 
     WOLFPROV_ENTER(WP_LOG_COMP_PROVIDER, "wp_check_fips_pkcs8");
@@ -1311,13 +1366,35 @@ int wp_check_fips_pkcs8(const unsigned char* data, word32 len)
             (nid == NID_hmacWithSHA512) || (nid == NID_hmacWithSHA512_224) ||
             (nid == NID_hmacWithSHA512_256);
     }
+    if (ok) {
+        if ((kdf->salt != NULL) && (kdf->salt->type == V_ASN1_OCTET_STRING)) {
+            saltLen = (size_t)ASN1_STRING_length(kdf->salt->value.octet_string);
+        }
+        if ((kdf->iter == NULL) ||
+                (ASN1_INTEGER_get_uint64(&iterations, kdf->iter) != 1)) {
+            iterations = 0;
+        }
+        if (!wp_fips_pbkdf2_salt_ok(saltLen)) {
+            reason = PROV_R_INVALID_SALT_LENGTH;
+            ok = 0;
+        }
+        else if (!wp_fips_pbkdf2_iter_ok(iterations)) {
+            reason = PROV_R_INVALID_ITERATION_COUNT;
+            ok = 0;
+        }
+    }
     PBKDF2PARAM_free(kdf);
     PBE2PARAM_free(pbe);
     X509_SIG_free(epki);
-    if (!ok) {
-        ERR_raise_data(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED,
+    if ((!ok) && (reason == PROV_R_NOT_SUPPORTED)) {
+        ERR_raise_data(ERR_LIB_PROV, reason,
             "Encrypted keys require PBES2/PBKDF2 with AES-CBC and a SHA PRF "
             "in FIPS mode");
+    }
+    else if (!ok) {
+        ERR_raise_data(ERR_LIB_PROV, reason,
+            "Encrypted keys require a PBKDF2 salt of 128 bits and 1000 "
+            "iterations with this FIPS module");
     }
     WOLFPROV_LEAVE(WP_LOG_COMP_PROVIDER,
         __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);

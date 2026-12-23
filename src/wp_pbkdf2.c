@@ -296,6 +296,12 @@ static int wp_kdf_pbkdf2_derive(wp_Pbkdf2Ctx* ctx, unsigned char* key,
             ok = 0;
         }
     }
+    /* The FIPS v7 module leaves the iteration floor to its caller. */
+    if (ok && (!wp_fips_pbkdf2_iter_ok(ctx->iterations))) {
+        WOLFPROV_MSG_DEBUG(WP_LOG_COMP_PBKDF2,
+            "PBKDF2 iteration count too low for FIPS");
+        ok = 0;
+    }
     /* wc_PBKDF2_ex fails when ctx->iterations is 0. */
 
     /* Reject values that would truncate in the int casts below. */

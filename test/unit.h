@@ -121,6 +121,8 @@ typedef struct TEST_CASE {
 int test_logging(void *data);
 int test_ct_masks(void *data);
 int test_fips_v7_rejections(void *data);
+int test_fips_v7_pbkdf2_iterations(void *data);
+int test_fips_v7_key_import_pbkdf2(void *data);
 int test_fips_legacy_algorithms(void *data);
 int test_fips_legacy_kdfs(void *data);
 int test_fips_legacy_key_decrypt(void *data);
@@ -418,6 +420,7 @@ int test_pki_cipher_encrypts(EVP_PKEY* pkey, const char* fmt,
     const char* encProp, OSSL_LIB_CTX* decLibCtx, int cmpKey);
 int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
                   const char* encProp, OSSL_LIB_CTX* decLibCtx);
+int test_epki_from_openssl(EVP_PKEY* pkey, const char* fmt);
 int test_encoder_import_object(const char* algName, EVP_PKEY* pkey);
 int test_encoder_import_object_rejected(const char* algName, EVP_PKEY* pkey);
 int test_pkey_keygen_params(OSSL_LIB_CTX* libCtx, const char* name,

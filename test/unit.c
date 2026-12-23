@@ -191,6 +191,14 @@ TEST_CASE test_case[] = {
 #ifdef WC_HAVE_FIPS_INDICATOR
     TEST_DECL(test_fips_v7_rejections, NULL),
 #endif
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    #ifdef WP_HAVE_PBE
+    TEST_DECL(test_fips_v7_pbkdf2_iterations, NULL),
+    #endif
+    #if defined(WP_HAVE_RSA) && defined(WP_HAVE_PKCS8_ENC)
+    TEST_DECL(test_fips_v7_key_import_pbkdf2, NULL),
+    #endif
+#endif
 #ifdef WP_HAVE_SHA1
     TEST_DECL(test_sha, NULL),
 #endif

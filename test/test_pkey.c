@@ -24,6 +24,7 @@
 #include <openssl/err.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/params.h>
+#include <openssl/proverr.h>
 #include <openssl/bn.h>
 
 int test_digest_sign(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *data,
@@ -530,11 +531,15 @@ int test_pki_cipher_encrypts(EVP_PKEY* pkey, const char* fmt,
 #endif /* WP_HAVE_PKCS8_ENC */
 }
 
+#define TEST_EPKI_REFUSED   2
+
 /* Encode as EncryptedPrivateKeyInfo with encProp, decode with decLibCtx and
- * check it matches; a wrong passphrase must fail. Drives both directions. */
-int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
-    const char* encProp, OSSL_LIB_CTX* decLibCtx)
+ * check it matches; a wrong passphrase must fail. Drives both directions.
+ * Returns TEST_EPKI_REFUSED when the decode fails with refusal, if not 0. */
+static int test_epki_run(EVP_PKEY* pkey, const char* fmt, const char* encProp,
+    OSSL_LIB_CTX* decLibCtx, int refusal)
 {
+    unsigned long code;
     int err = 0;
     EVP_PKEY* pkey2 = NULL;
     EVP_PKEY* badKey = NULL;
@@ -580,8 +585,17 @@ int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
             passLen) != 1;
     }
     if (err == 0) {
+        ERR_clear_error();
         err = OSSL_DECODER_from_data(dctx, &pp, &dataLen) != 1;
-        if (err) {
+        if (err && (refusal != 0)) {
+            while ((code = ERR_get_error()) != 0) {
+                if ((ERR_GET_LIB(code) == ERR_LIB_PROV) &&
+                        (ERR_GET_REASON(code) == refusal)) {
+                    err = TEST_EPKI_REFUSED;
+                }
+            }
+        }
+        else if (err) {
             PRINT_ERR_MSG("Failed to decode encrypted private key");
             ERR_print_errors_fp(stderr);
         }
@@ -629,6 +643,32 @@ int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
     EVP_PKEY_free(pkey2);
 
     return err;
+}
+
+int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
+    const char* encProp, OSSL_LIB_CTX* decLibCtx)
+{
+    return test_epki_run(pkey, fmt, encProp, decLibCtx, 0);
+}
+
+/* Import a key OpenSSL encrypted. OpenSSL before 3.2 writes a 64-bit salt,
+ * which a FIPS v7 build refuses. */
+int test_epki_from_openssl(EVP_PKEY* pkey, const char* fmt)
+{
+    int expected = 0;
+    int refusal = 0;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (OpenSSL_version_num() < 0x30200000L) {
+        PRINT_MSG("A 64-bit salt is refused");
+        expected = TEST_EPKI_REFUSED;
+        refusal = PROV_R_INVALID_SALT_LENGTH;
+    }
+#endif
+
+    return test_epki_run(pkey, fmt, "provider=default", wpLibCtx, refusal) !=
+        expected;
 }
 
 /**

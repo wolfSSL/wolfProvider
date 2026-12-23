@@ -1097,13 +1097,11 @@ int test_ecc_encode_epki(void *data)
     }
     if (err == 0) {
         PRINT_MSG("EncryptedPrivateKeyInfo DER: OpenSSL -> wolfProvider");
-        err = test_epki_encode_decode(osslKey, "DER", "provider=default",
-            wpLibCtx);
+        err = test_epki_from_openssl(osslKey, "DER");
     }
     if (err == 0) {
         PRINT_MSG("EncryptedPrivateKeyInfo PEM: OpenSSL -> wolfProvider");
-        err = test_epki_encode_decode(osslKey, "PEM", "provider=default",
-            wpLibCtx);
+        err = test_epki_from_openssl(osslKey, "PEM");
     }
 
     EVP_PKEY_free(osslKey);
