@@ -899,6 +899,92 @@ int test_ecx_null_init(void* data)
     return err;
 }
 
+/* Only pure EdDSA without a context string can be asked for. */
+int test_ecx_instance_params(void *data)
+{
+    static const struct {
+        const char* key;
+        const char* instance;
+        const char* context;
+        int works;
+    } cases[] = {
+#ifdef WP_HAVE_ED25519
+        { "ED25519", NULL,         NULL,  1 },
+        { "ED25519", "Ed25519",    NULL,  1 },
+        { "ED25519", "Ed25519",    "",    1 },
+        { "ED25519", "Ed25519ctx", "ctx", 0 },
+        { "ED25519", "Ed25519ph",  NULL,  0 },
+        { "ED25519", "An instance name that is too long", NULL, 0 },
+        { "ED25519", NULL,         "ctx", 0 },
+#endif
+#ifdef WP_HAVE_ED448
+        { "ED448",   "Ed448",      NULL,  1 },
+        { "ED448",   "Ed448",      "ctx", 0 },
+        { "ED448",   "Ed448ph",    NULL,  0 },
+#endif
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(cases)); i++) {
+        OSSL_PARAM params[3];
+        OSSL_PARAM* p = params;
+        EVP_MD_CTX* signCtx = EVP_MD_CTX_new();
+        EVP_MD_CTX* verifyCtx = EVP_MD_CTX_new();
+        EVP_PKEY* pkey = EVP_PKEY_Q_keygen(wpLibCtx, NULL, cases[i].key);
+        char* name = NULL;
+        size_t nameLen;
+        int signRet;
+        int verifyRet;
+
+        if (cases[i].instance != NULL) {
+            /* An exact size copy: the data has no terminator. */
+            nameLen = strlen(cases[i].instance);
+            name = OPENSSL_malloc(nameLen);
+            if (name != NULL) {
+                memcpy(name, cases[i].instance, nameLen);
+                *p++ = OSSL_PARAM_construct_utf8_string("instance", name,
+                    nameLen);
+            }
+            else {
+                err = 1;
+            }
+        }
+        if (cases[i].context != NULL) {
+            *p++ = OSSL_PARAM_construct_octet_string("context-string",
+                (void*)cases[i].context, strlen(cases[i].context));
+        }
+        *p = OSSL_PARAM_construct_end();
+
+        if (err == 0) {
+            err = (signCtx == NULL) || (verifyCtx == NULL) || (pkey == NULL);
+        }
+        if (err == 0) {
+            signRet = EVP_DigestSignInit_ex(signCtx, NULL, NULL, wpLibCtx,
+                NULL, pkey, params);
+            verifyRet = EVP_DigestVerifyInit_ex(verifyCtx, NULL, NULL,
+                wpLibCtx, NULL, pkey, params);
+            err = ((signRet == 1) != cases[i].works) ||
+                  ((verifyRet == 1) != cases[i].works);
+        }
+        if (err != 0) {
+            PRINT_ERR_MSG("%s, instance %s, context %s: wrong result",
+                cases[i].key,
+                (cases[i].instance != NULL) ? cases[i].instance : "not set",
+                (cases[i].context != NULL) ? cases[i].context : "not set");
+        }
+
+        OPENSSL_free(name);
+        EVP_PKEY_free(pkey);
+        EVP_MD_CTX_free(verifyCtx);
+        EVP_MD_CTX_free(signCtx);
+    }
+
+    return err;
+}
+
 #ifdef WP_HAVE_X25519
 /*
  * Test that importing an X25519 private key and reading it back via
