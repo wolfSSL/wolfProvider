@@ -97,9 +97,65 @@ typedef struct wp_cast_algo_state {
 static wp_cast_algo_state castAlgos[WP_CAST_ALGO_COUNT];
 
 static CRYPTO_ONCE castAlgosOnce = CRYPTO_ONCE_STATIC_INIT;
+static int castLoadFailed = 0;
 
 /**
- * Initialize the CAST self-test state of every algorithm.
+ * Check whether a CAST self-test is too slow to run when the provider loads.
+ *
+ * @param [in] cast  wolfCrypt CAST id.
+ * @return  1 when the CAST is left to first use.
+ * @return  0 when the CAST runs at load.
+ */
+static int wp_cast_is_slow(int cast)
+{
+    int slow;
+
+    switch (cast) {
+        case FIPS_CAST_RSA_SIGN_PKCS1v15:
+        case FIPS_CAST_ECC_CDH:
+        case FIPS_CAST_ECC_PRIMITIVE_Z:
+        case FIPS_CAST_DH_PRIMITIVE_Z:
+        case FIPS_CAST_ECDSA:
+#if FIPS_VERSION_GE(7,0) && LIBWOLFSSL_VERSION_HEX >= 0x05009002
+        case FIPS_CAST_ML_KEM:
+        case FIPS_CAST_ML_DSA:
+        case FIPS_CAST_LMS:
+        case FIPS_CAST_XMSS:
+        case FIPS_CAST_SLH_DSA:
+#endif
+            slow = 1;
+            break;
+        default:
+            slow = 0;
+            break;
+    }
+
+    return slow;
+}
+
+/**
+ * Run a CAST self-test unless it has already passed.
+ *
+ * Running it again makes other threads that need it fail until it is done.
+ *
+ * @param [in] cast  wolfCrypt CAST id.
+ * @return  0 on success.
+ * @return  Other value on failure.
+ */
+static int wp_run_cast(int cast)
+{
+    int rc = 0;
+
+    if (wc_GetCastStatus_fips(cast) != FIPS_CAST_STATE_SUCCESS) {
+        rc = wc_RunCast_fips(cast);
+    }
+
+    return rc;
+}
+
+/**
+ * Initialize the CAST self-test state of every algorithm and run the quick
+ * CASTs.
  *
  * Run once, through wp_init_cast_mutexes().
  */
@@ -110,16 +166,26 @@ static void wolfprov_init_cast_mutex(void)
         wc_InitMutex(&castAlgos[i].mutex);
         castAlgos[i].init = 0;
     }
+    /* Some modules fail an operation in one thread while another thread runs
+     * the CAST it needs. The slow CASTs also depend on these. */
+    for (i = 0; i < FIPS_CAST_COUNT; i++) {
+        if (!wp_cast_is_slow(i) && (wp_run_cast(i) != 0)) {
+            WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
+                "FIPS CAST failed when loading the provider");
+            castLoadFailed = 1;
+        }
+    }
 }
 
 /**
- * Initialize the cast mutexes. Runs once.
+ * Initialize the cast mutexes and run the quick CASTs. Runs once.
  * @return  1 on success.
  * @return  0 on failure.
  */
 int wp_init_cast_mutexes(void)
 {
-    return CRYPTO_THREAD_run_once(&castAlgosOnce, wolfprov_init_cast_mutex);
+    return CRYPTO_THREAD_run_once(&castAlgosOnce, wolfprov_init_cast_mutex) &&
+        !castLoadFailed;
 }
 
 /**
@@ -154,54 +220,54 @@ int wp_init_cast(int algo)
             switch (algo) {
 #ifdef WP_HAVE_AES
                 case WP_CAST_ALGO_AES:
-                    if (wc_RunCast_fips(FIPS_CAST_AES_CBC) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_AES_GCM) != 0) {
+                    if (wp_run_cast(FIPS_CAST_AES_CBC) != 0 ||
+                        wp_run_cast(FIPS_CAST_AES_GCM) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_HMAC
                 case WP_CAST_ALGO_HMAC:
-                    if (wc_RunCast_fips(FIPS_CAST_HMAC_SHA1) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA2_256) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA2_512) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA3_256) != 0) {
+                    if (wp_run_cast(FIPS_CAST_HMAC_SHA1) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA2_256) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA2_512) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA3_256) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_RSA
                 case WP_CAST_ALGO_RSA:
-                    if (wc_RunCast_fips(FIPS_CAST_RSA_SIGN_PKCS1v15) != 0) {
+                    if (wp_run_cast(FIPS_CAST_RSA_SIGN_PKCS1v15) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_ECDSA
                 case WP_CAST_ALGO_ECDSA:
-                    if (wc_RunCast_fips(FIPS_CAST_ECDSA) != 0) {
+                    if (wp_run_cast(FIPS_CAST_ECDSA) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_ECDH
                 case WP_CAST_ALGO_ECDH:
-                    if (wc_RunCast_fips(FIPS_CAST_ECC_CDH) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_ECC_PRIMITIVE_Z) != 0) {
+                    if (wp_run_cast(FIPS_CAST_ECC_CDH) != 0 ||
+                        wp_run_cast(FIPS_CAST_ECC_PRIMITIVE_Z) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_DH
                 case WP_CAST_ALGO_DH:
-                    if (wc_RunCast_fips(FIPS_CAST_DH_PRIMITIVE_Z) != 0) {
+                    if (wp_run_cast(FIPS_CAST_DH_PRIMITIVE_Z) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_RANDOM
                 case WP_CAST_ALGO_DRBG:
-                    if (wc_RunCast_fips(FIPS_CAST_DRBG) != 0) {
+                    if (wp_run_cast(FIPS_CAST_DRBG) != 0) {
                         ok = 0;
                     }
                     break;
