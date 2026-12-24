@@ -1925,11 +1925,11 @@ static int wolfssl_provider_init_ex(const OSSL_CORE_HANDLE* handle,
         wc_SetSeed_Cb(wc_GenerateSeed);
 #endif
 #if defined(HAVE_FIPS) && !defined(WP_SINGLE_THREADED)
-        /* FIPS CAST tests are run lazily per-algorithm via wp_init_cast();
-         * their mutexes must exist before the first one runs. */
+        /* The quick FIPS CASTs run here. The slow ones run lazily through
+         * wp_init_cast(), which needs its mutexes first. */
         if (!wp_init_cast_mutexes()) {
             WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
-                "Failed to initialize FIPS CAST mutexes");
+                "Failed to initialize FIPS CASTs");
             ok = 0;
         }
 #endif
