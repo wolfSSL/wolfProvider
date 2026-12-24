@@ -497,6 +497,27 @@ int wp_unlock(wolfSSL_Mutex* mutex)
 
 
 /**
+ * Get the length of the HMAC key to give wolfSSL.
+ *
+ * A FIPS module refuses a key under 112 bits. Only a WP_ALLOW_NON_FIPS build
+ * lets one through, zero padded to that length: the MAC is the same. The
+ * caller stores the key in a zero filled buffer of the returned length.
+ *
+ * @param [in] keyLen  Length of key data in bytes.
+ * @return  Length of the key to give wolfSSL in bytes.
+ */
+size_t wp_hmac_wc_key_len(size_t keyLen)
+{
+#if defined(HAVE_FIPS) && defined(WP_ALLOW_NON_FIPS) && defined(WP_HAVE_HMAC)
+    if (keyLen < HMAC_FIPS_MIN_KEY) {
+        keyLen = HMAC_FIPS_MIN_KEY;
+    }
+#endif
+
+    return keyLen;
+}
+
+/**
  * Duplicate a configured octet buffer.
  *
  * OPENSSL_memdup() returns NULL for a zero length, so a 1-byte buffer is

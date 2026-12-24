@@ -374,7 +374,7 @@ int main(int argc, char *argv[])
     TEST_INFO("========================================");
     TEST_INFO("Test 8: HMAC Key Strength Restrictions");
     TEST_INFO("========================================");
-    TEST_INFO("Expected: Both providers allow short HMAC keys (implementation detail)");
+    TEST_INFO("Expected: wolfProvider refuses short HMAC keys, baseline allows them");
     TEST_INFO("Expected: >= 112-bit keys work correctly");
     TEST_INFO("");
     if (test_hmac_key_restrictions() != TEST_SUCCESS) {

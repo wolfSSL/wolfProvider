@@ -248,6 +248,7 @@ TEST_CASE test_case[] = {
 #ifdef WP_HAVE_HMAC
     TEST_DECL(test_hmac_create, NULL),
     TEST_DECL(test_hmac_key_no_digest, NULL),
+    TEST_DECL(test_hmac_short_key, NULL),
     TEST_DECL(test_hmac_multi_update, NULL),
     TEST_DECL(test_hmac_reinit, NULL),
     TEST_DECL(test_hmac_dup, NULL),
@@ -283,6 +284,7 @@ TEST_CASE test_case[] = {
     (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
      defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_kbkdf, NULL),
+    TEST_DECL(test_kbkdf_hmac_key_len, NULL),
 #endif
 #if defined(WP_HAVE_KRB5KDF) && \
     (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \

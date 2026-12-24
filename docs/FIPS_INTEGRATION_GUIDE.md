@@ -53,6 +53,7 @@ openssl list -providers
 | SHA1 Signing | Blocked for signing (verification and hashing/digests still allowed) |
 | ECDSA Curves | P-256, P-384, P-521 only |
 | PBKDF2 Password | 14 bytes minimum |
+| HMAC Key | 14 bytes (112 bits) minimum, including the HMAC key of KBKDF |
 | DH Groups | FFDHE only (no MODP) |
 
 ### Run Your Tests
@@ -79,6 +80,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024  # Should fail
 | P-192 ECDSA | `unsupported` error | Use P-256 or larger |
 | SHA1 signing | Sign fails, verify works | Use SHA-256+ |
 | Short PBKDF2 password | `invalid salt length` | Use 14+ byte passwords |
+| Short HMAC key | MAC init or KBKDF derive fails | Use a key of 14+ bytes |
 | MODP DH groups | Group not available | Use FFDHE groups |
 
 ### Important Limitations
@@ -320,6 +322,7 @@ the handshake attempts to use a denied algorithm.
 Defining `WP_ALLOW_NON_FIPS` when building wolfProvider explicitly opts out of
 these restrictions, provided the underlying wolfCrypt algorithms are compiled
 in. This override is disabled by default and permits non-FIPS operations.
+It also lets wolfProvider accept HMAC keys shorter than 112 bits.
 
 ### FIPS v7
 

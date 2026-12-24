@@ -128,7 +128,6 @@ static int wp_hmac_set_key(wp_HmacCtx* macCtx, const unsigned char* key,
 {
     int ok = 1;
     int blockSizeRet = wc_HashGetBlockSize(macCtx->type);
-    word32 blockSize = 0;
 
     WOLFPROV_ENTER(WP_LOG_COMP_MAC, "wp_hmac_set_key");
 
@@ -138,34 +137,20 @@ static int wp_hmac_set_key(wp_HmacCtx* macCtx, const unsigned char* key,
     if (blockSizeRet <= 0) {
         ok = 0;
     }
-    else {
-        blockSize = (word32)blockSizeRet;
-    }
 
     if (ok && !WP_FITS_WORD32(keyLen)) {
         ok = 0;
     }
 
-    if (ok && (macCtx->keyLen > 0)) {
+    if (ok && (macCtx->key != NULL)) {
         OPENSSL_secure_clear_free(macCtx->key, macCtx->keyLen);
     }
 
-    if (ok && (keyLen < blockSize)) {
-        /* wolfSSL FIPS needs a key that is at least block size in length with
-         * the unused parts zeroed out.
-         */
-        macCtx->key = OPENSSL_secure_malloc(blockSize);
-        if (macCtx->key != NULL) {
-            XMEMSET(macCtx->key + keyLen, 0, blockSize - keyLen);
-            macCtx->keyLen = blockSize;
-        }
-        else {
-            ok = 0;
-        }
-    }
-    else if (ok) {
-        macCtx->keyLen = keyLen;
-        macCtx->key = OPENSSL_secure_malloc(keyLen);
+    if (ok) {
+        macCtx->keyLen = wp_hmac_wc_key_len(keyLen);
+        /* An empty key is valid, but an allocation of 0 bytes returns NULL. */
+        macCtx->key = OPENSSL_secure_zalloc(
+            (macCtx->keyLen > 0) ? macCtx->keyLen : 1);
         if (macCtx->key == NULL) {
             ok = 0;
         }
@@ -178,6 +163,10 @@ static int wp_hmac_set_key(wp_HmacCtx* macCtx, const unsigned char* key,
                 (word32)macCtx->keyLen);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_HmacSetKey", rc);
+                /* A refused key must not be picked up by a later init. */
+                OPENSSL_secure_clear_free(macCtx->key, macCtx->keyLen);
+                macCtx->key = NULL;
+                macCtx->keyLen = 0;
                 ok = 0;
             }
         }
@@ -258,6 +247,9 @@ static int wp_hmac_init(wp_HmacCtx* macCtx, const unsigned char* key,
         macCtx->size = wc_HmacSizeByType(macCtx->type);
         macCtx->tlsHashedLen = 0;
         if ((key != NULL) && (!wp_hmac_set_key(macCtx, key, keyLen, 1))) {
+            ok = 0;
+        }
+        if (macCtx->key == NULL) {
             ok = 0;
         }
     }
@@ -386,6 +378,10 @@ static int wp_hmac_update(wp_HmacCtx* macCtx, const unsigned char* data,
 
     macCtx->tlsHashedLen += dataLen;
 
+    if (macCtx->key == NULL) {
+        ok = 0;
+    }
+
     while (ok && (dataLen > 0)) {
         word32 chunk = (!WP_FITS_WORD32(dataLen)) ?
             0xFFFFFFFFU : (word32)dataLen;
@@ -422,6 +418,9 @@ static int wp_hmac_final(wp_HmacCtx* macCtx, unsigned char* out, size_t* outl,
     WOLFPROV_ENTER(WP_LOG_COMP_MAC, "wp_hmac_final");
 
     if (!wolfssl_prov_is_running()) {
+        ok = 0;
+    }
+    if (ok && (macCtx->key == NULL)) {
         ok = 0;
     }
     if (ok && (outSize < macCtx->size)) {

@@ -21,6 +21,7 @@
 #include <openssl/evp.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
+#include <openssl/err.h>
 
 #include <wolfprovider/internal.h>
 
@@ -229,10 +230,12 @@ int test_hmac_create(void *data)
 
     PRINT_MSG("Testing with SHA1");
     ret = test_hmac_create_helper(data, "SHA-1", pswd, sizeof(pswd));
+#ifndef TEST_HMAC_SHORT_KEY_REFUSED
     if (ret == 0) {
         PRINT_MSG("Testing with SHA1, 0 length key");
         ret = test_hmac_create_helper(data, "SHA-1", pswd, 0);
     }
+#endif
     if (ret == 0) {
         PRINT_MSG("Testing with SHA1, key length larger than block size");
         RAND_bytes(bigPswd, sizeof(bigPswd));
@@ -328,6 +331,126 @@ int test_hmac_key_no_digest(void *data)
 
     EVP_MAC_CTX_free(mctx);
     EVP_MAC_free(emac);
+    return err;
+}
+
+/* A context with no usable key must not produce a MAC. */
+static int test_hmac_no_key(unsigned char* key, int keyLen)
+{
+    int err;
+    EVP_MAC* mac;
+    EVP_MAC_CTX* ctx = NULL;
+    OSSL_PARAM params[2];
+    char digest[] = "SHA-256";
+    unsigned char msg[] = "Test message";
+    unsigned char out[64];
+    unsigned char exp[64];
+    size_t outLen = 0;
+    int expLen = sizeof(exp);
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, digest,
+        0);
+    params[1] = OSSL_PARAM_construct_end();
+
+    err = (mac = EVP_MAC_fetch(wpLibCtx, "HMAC", NULL)) == NULL;
+    if (err == 0) {
+        err = (ctx = EVP_MAC_CTX_new(mac)) == NULL;
+    }
+    if ((err == 0) && (EVP_MAC_init(ctx, NULL, 0, params) == 1)) {
+        PRINT_ERR_MSG("HMAC init worked with no key");
+        err = 1;
+    }
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
+    if (err == 0) {
+        err = EVP_MAC_init(ctx, key, keyLen, params) != 1;
+    }
+    if ((err == 0) && (EVP_MAC_init(ctx, key, keyLen - 1, NULL) == 1)) {
+        PRINT_ERR_MSG("HMAC accepted a 104-bit key on a keyed context");
+        err = 1;
+    }
+    if ((err == 0) && (EVP_MAC_init(ctx, NULL, 0, NULL) == 1)) {
+        PRINT_ERR_MSG("HMAC init worked with no key after a refused key");
+        err = 1;
+    }
+#endif
+    if ((err == 0) && (EVP_MAC_update(ctx, msg, sizeof(msg)) == 1)) {
+        PRINT_ERR_MSG("HMAC update worked with no key");
+        err = 1;
+    }
+    if ((err == 0) && (EVP_MAC_final(ctx, out, &outLen, sizeof(out)) == 1)) {
+        PRINT_ERR_MSG("HMAC produced a MAC with no key");
+        err = 1;
+    }
+    ERR_clear_error();
+
+    if (err == 0) {
+        err = EVP_MAC_init(ctx, key, keyLen, params) != 1;
+    }
+    if (err == 0) {
+        err = EVP_MAC_update(ctx, msg, sizeof(msg)) != 1;
+    }
+    if (err == 0) {
+        err = EVP_MAC_final(ctx, out, &outLen, sizeof(out)) != 1;
+    }
+    if (err == 0) {
+        err = test_mac_gen_mac(osslLibCtx, "SHA-256", "HMAC", key, keyLen, msg,
+            sizeof(msg), exp, &expLen);
+    }
+    if ((err == 0) && ((outLen != (size_t)expLen) ||
+            (memcmp(out, exp, outLen) != 0))) {
+        PRINT_ERR_MSG("HMAC does not match once a key is set");
+        err = 1;
+    }
+
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return err;
+}
+
+/* A FIPS module refuses an HMAC key under 112 bits. */
+int test_hmac_short_key(void *data)
+{
+    int err;
+    unsigned char key[14];
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
+    unsigned char msg[] = "Test message";
+    unsigned char mac[64];
+    int macLen = sizeof(mac);
+#endif
+
+    memset(key, 0x0b, sizeof(key));
+
+    PRINT_MSG("Testing with a 112-bit key");
+    err = test_hmac_create_helper(data, "SHA-256", key, sizeof(key));
+#ifdef TEST_HMAC_SHORT_KEY_REFUSED
+    if (err == 0) {
+        PRINT_MSG("Testing a 104-bit key is refused");
+        if (test_mac_gen_mac(wpLibCtx, "SHA-256", "HMAC", key,
+                sizeof(key) - 1, msg, sizeof(msg), mac, &macLen) == 0) {
+            PRINT_ERR_MSG("HMAC accepted a 104-bit key");
+            err = 1;
+        }
+    }
+    if (err == 0) {
+        macLen = sizeof(mac);
+        if (test_mac_gen_pkey(wpLibCtx, "SHA-256", "HMAC", key,
+                sizeof(key) - 1, msg, sizeof(msg), mac, &macLen) == 0) {
+            PRINT_ERR_MSG("HMAC signing accepted a 104-bit key");
+            err = 1;
+        }
+    }
+    ERR_clear_error();
+#else
+    if (err == 0) {
+        PRINT_MSG("Testing with a 104-bit key");
+        err = test_hmac_create_helper(data, "SHA-256", key, sizeof(key) - 1);
+    }
+#endif
+    if (err == 0) {
+        PRINT_MSG("Testing a context with no usable key");
+        err = test_hmac_no_key(key, sizeof(key));
+    }
+
     return err;
 }
 

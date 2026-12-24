@@ -71,8 +71,7 @@ cleanup:
 
 /**
  * Test HMAC with small key (< 112-bit / 14 bytes)
- * Both providers allow this due to implementation details:
- * - wolfProvider pads keys to block size, bypassing wolfCrypt's HMAC_FIPS_MIN_KEY check
+ * - wolfProvider passes the real key length, so wolfCrypt refuses the key
  * - Baseline OpenSSL has no HMAC key size patch
  */
 static int test_hmac_small_key(OSSL_LIB_CTX *libctx, const char *provider,
@@ -160,15 +159,11 @@ int test_hmac_key_restrictions(void)
 {
     TEST_INFO("Testing HMAC key strength restrictions:");
 
-    /* Test 1: Small key (80-bit) - both providers allow due to implementation details */
+    /* Test 1: Small key (80-bit) - wolfProvider refuses, baseline allows */
     TEST_INFO("  Test 1: 80-bit HMAC key (< 112-bit minimum)");
     TEST_INFO("    Testing with wolfProvider...");
-    /* wolfProvider pads HMAC keys to the block size before passing to wolfCrypt,
-     * which means the key length check (HMAC_FIPS_MIN_KEY) sees the padded size
-     * rather than the original key size. This allows short keys through.
-     * Pass 0 to indicate we expect it to be allowed.
-     */
-    if (test_hmac_small_key(wpLibCtx, "wolfProvider", 0) != TEST_SUCCESS)
+    /* wolfCrypt refuses a key under HMAC_FIPS_MIN_KEY. Pass 1 to expect that. */
+    if (test_hmac_small_key(wpLibCtx, "wolfProvider", 1) != TEST_SUCCESS)
         return TEST_FAILURE;
     TEST_INFO("    Testing with default (baseline)...");
     /* Baseline OpenSSL doesn't have HMAC key size patches - this restriction
@@ -176,8 +171,8 @@ int test_hmac_key_restrictions(void)
      */
     if (test_hmac_small_key(osslLibCtx, "default", 0) != TEST_SUCCESS)
         return TEST_FAILURE;
-    TEST_INFO("    Note: Both providers allow short HMAC keys");
-    TEST_INFO("    (wolfProvider: padding bypasses check; baseline: no HMAC patch)");
+    TEST_INFO("    Note: wolfProvider refuses short HMAC keys, baseline allows them");
+    TEST_INFO("    (wolfProvider: wolfCrypt minimum; baseline: no HMAC patch)");
 
     /* Test 2: Minimum acceptable key (112-bit) */
     TEST_INFO("  Test 2: 112-bit HMAC key (minimum acceptable)");
