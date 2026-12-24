@@ -471,6 +471,36 @@ static int wp_rsa_check_pss_salt_len(wp_RsaSigCtx* ctx)
 }
 
 /**
+ * Get the PSS salt length to use when the application does not set one.
+ *
+ * Before OpenSSL 3.1 that is the longest salt, which a FIPS v7 module refuses.
+ *
+ * @param [in] op  Signature operation to perform.
+ * @return  OpenSSL salt length value.
+ */
+static int wp_rsa_pss_default_salt_len(int op)
+{
+    int saltLen;
+
+    (void)op;
+
+#ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
+    saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
+#elif defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    saltLen = RSA_PSS_SALTLEN_DIGEST;
+#ifdef WOLFSSL_PSS_SALT_LEN_DISCOVER
+    if (op != EVP_PKEY_OP_SIGN) {
+        saltLen = RSA_PSS_SALTLEN_AUTO;
+    }
+#endif
+#else
+    saltLen = RSA_PSS_SALTLEN_AUTO;
+#endif
+
+    return saltLen;
+}
+
+/**
  * Initialize RSA signature context object for signing/verification.
  *
  * @param [in, out] ctx     RSA signature context object.
@@ -518,11 +548,7 @@ static int wp_rsa_signverify_init(wp_RsaSigCtx* ctx, wp_Rsa* rsa,
         }
         else if (!wp_rsa_get_pss_params_set(ctx->rsa)) {
             ctx->padMode = RSA_PKCS1_PSS_PADDING;
-        #ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
-        #else
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO;
-        #endif
+            ctx->saltLen = wp_rsa_pss_default_salt_len(op);
             ctx->minSaltLen = -1;
 
             /* If we have already set PSS salt len, use that */
@@ -537,11 +563,7 @@ static int wp_rsa_signverify_init(wp_RsaSigCtx* ctx, wp_Rsa* rsa,
             char* mgfMdName;
 
             ctx->padMode = RSA_PKCS1_PSS_PADDING;
-        #ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
-        #else
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO;
-        #endif
+            ctx->saltLen = wp_rsa_pss_default_salt_len(op);
 
             wp_rsa_get_pss_mds(ctx->rsa, &mdName, &mgfMdName);
             if ((mdName == NULL) || (mdName[0] == '\0')) {

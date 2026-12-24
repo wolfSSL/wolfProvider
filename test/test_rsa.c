@@ -1512,6 +1512,15 @@ int test_rsa_pss_restrictions(void *data)
  * Sign a message with mdName and verify it back, each side using its own
  * library context so a key decoded by one provider is checked by the other.
  */
+/* OpenSSL before 3.1 signs with the longest salt by default. A FIPS v7 module
+ * refuses a salt longer than the hash. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    #define TEST_OSSL_PSS_DEFAULT_REFUSED 1
+#else
+    #define TEST_OSSL_PSS_DEFAULT_REFUSED 0
+#endif
+
 static int test_rsa_pss_np_sign_verify(EVP_PKEY* signKey, OSSL_LIB_CTX* signCtx,
     EVP_PKEY* verifyKey, OSSL_LIB_CTX* verifyCtx, const char* mdName)
 {
@@ -1718,6 +1727,12 @@ int test_rsa_pss_no_params(void *data)
     int saltLen = 0;
     const char* mds[] = { "SHA256", "SHA384", "SHA512" };
     size_t i;
+#if defined(WOLFSSL_PSS_SALT_LEN_DISCOVER) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    unsigned char msg[] = "Signed with a zero length salt";
+    unsigned char sig[256];
+    size_t sigLen = sizeof(sig);
+#endif
 
     (void)data;
 
@@ -1784,9 +1799,22 @@ int test_rsa_pss_no_params(void *data)
         }
         if (err == 0) {
             err = test_rsa_pss_np_sign_verify(osslKey, osslLibCtx, wpKey,
-                wpLibCtx, mds[i]);
+                wpLibCtx, mds[i]) != TEST_OSSL_PSS_DEFAULT_REFUSED;
         }
     }
+
+#if defined(WOLFSSL_PSS_SALT_LEN_DISCOVER) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    if (err == 0) {
+        PRINT_MSG("Verify finds the length of a salt shorter than the hash");
+        err = test_digest_sign(osslKey, osslLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sig, &sigLen, RSA_PKCS1_PSS_PADDING, 0);
+    }
+    if (err == 0) {
+        err = test_digest_verify(wpKey, wpLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sig, sigLen, 0, 0);
+    }
+#endif
 
     if (err == 0) {
         PRINT_MSG("Re-encode leaves the AlgorithmIdentifier unchanged");
