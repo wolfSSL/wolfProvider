@@ -3750,6 +3750,144 @@ int test_rsa_kem(void *data)
     return err;
 }
 
+/* Encapsulate to a public modulus and check ct = secret^e mod n. */
+static int test_rsa_kem_modulus(int bits, int low)
+{
+    int err;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    BN_CTX *bnCtx = NULL;
+    BIGNUM *n = NULL;
+    BIGNUM *e = NULL;
+    BIGNUM *s = NULL;
+    BIGNUM *c = NULL;
+    BIGNUM *r = NULL;
+    unsigned char nBuf[512];
+    unsigned char ct[512];
+    unsigned char secret[512];
+    size_t ctLen;
+    size_t secretLen;
+    int topBit = 0;
+    int i;
+    int nLen = (bits + 7) / 8;
+    unsigned int exp = 65537;
+    OSSL_PARAM keyParams[3];
+    OSSL_PARAM opParams[2];
+
+    opParams[0] = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_OPERATION,
+        (char*)"RSASVE", 0);
+    opParams[1] = OSSL_PARAM_construct_end();
+
+    err = ((bnCtx = BN_CTX_new()) == NULL) || ((n = BN_new()) == NULL) ||
+          ((e = BN_new()) == NULL) || ((s = BN_new()) == NULL) ||
+          ((c = BN_new()) == NULL) || ((r = BN_new()) == NULL);
+    if (err == 0) {
+        err = BN_set_word(e, exp) != 1;
+    }
+    /* Just above 2^(bits - 1): about half the candidates are too large. */
+    if ((err == 0) && low) {
+        err = (BN_set_bit(n, bits - 1) != 1) ||
+              (BN_set_bit(n, bits / 2) != 1) || (BN_set_bit(n, 0) != 1);
+    }
+    /* Just below 2^bits: nearly every candidate fits. */
+    if ((err == 0) && (!low)) {
+        err = (BN_set_bit(n, bits) != 1) || (BN_sub_word(n, 1) != 1) ||
+              (BN_clear_bit(n, bits / 2) != 1);
+    }
+    if (err == 0) {
+        err = BN_bn2nativepad(n, nBuf, nLen) != nLen;
+    }
+    if (err == 0) {
+        keyParams[0] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_RSA_N, nBuf,
+            (size_t)nLen);
+        keyParams[1] = OSSL_PARAM_construct_uint(OSSL_PKEY_PARAM_RSA_E, &exp);
+        keyParams[2] = OSSL_PARAM_construct_end();
+        err = (ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, "RSA", NULL)) == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_fromdata_init(ctx) != 1) ||
+              (EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_PUBLIC_KEY,
+                  keyParams) != 1);
+    }
+    EVP_PKEY_CTX_free(ctx);
+    ctx = NULL;
+    if (err == 0) {
+        err = (ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL)) == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_encapsulate_init(ctx, NULL) != 1) ||
+              (EVP_PKEY_CTX_set_params(ctx, opParams) != 1);
+    }
+    for (i = 0; (err == 0) && (i < 32); i++) {
+        ctLen = sizeof(ct);
+        secretLen = sizeof(secret);
+        err = EVP_PKEY_encapsulate(ctx, ct, &ctLen, secret, &secretLen) != 1;
+        if (err == 0) {
+            err = (ctLen != (size_t)nLen) || (secretLen != (size_t)nLen);
+        }
+        if (err == 0) {
+            err = (BN_bin2bn(secret, (int)secretLen, s) == NULL) ||
+                  (BN_bin2bn(ct, (int)ctLen, c) == NULL) ||
+                  (BN_mod_exp(r, s, e, n, bnCtx) != 1) ||
+                  (BN_cmp(s, n) >= 0) || (BN_cmp(r, c) != 0);
+        }
+        if ((err == 0) && BN_is_bit_set(s, bits - 1)) {
+            topBit = 1;
+        }
+    }
+    /* Every other secret below a high modulus has the top bit set. */
+    if ((err == 0) && (!low)) {
+        err = !topBit;
+    }
+    if (err != 0) {
+        PRINT_ERR_MSG("RSASVE with a %s %d-bit modulus failed",
+            low ? "low" : "high", bits);
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    BN_free(r);
+    BN_free(c);
+    BN_free(s);
+    BN_free(e);
+    BN_free(n);
+    BN_CTX_free(bnCtx);
+
+    return err;
+}
+
+int test_rsa_kem_modulus_sizes(void *data)
+{
+    static const int bits[] = {
+        2048,
+    /* SP math on its own supports only the standard sizes built in. */
+#ifndef WOLFSSL_SP_MATH
+        2050, 2056, 3072,
+    /* FIPS v7 refuses an odd number of bits. */
+    #if !defined(HAVE_FIPS) || !FIPS_VERSION_GE(7,0)
+        2049, 2111,
+    #endif
+#endif
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(bits)); i++) {
+        if (bits[i] > RSA_MAX_SIZE) {
+            continue;
+        }
+        PRINT_MSG("Test RSASVE encapsulate with a %d-bit modulus", bits[i]);
+        err = test_rsa_kem_modulus(bits[i], 0);
+        if (err == 0) {
+            err = test_rsa_kem_modulus(bits[i], 1);
+        }
+    }
+
+    return err;
+}
+
 static const char* const rsaIntegrityParamKeys[] = {
     OSSL_PKEY_PARAM_RSA_FACTOR1,       /* p    */
     OSSL_PKEY_PARAM_RSA_FACTOR2,       /* q    */

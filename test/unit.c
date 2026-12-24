@@ -458,6 +458,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_rsa_kem_prefix_match, NULL),
     TEST_DECL(test_rsa_pss_mgf1_get_params, NULL),
     TEST_DECL(test_rsa_kem, NULL),
+    TEST_DECL(test_rsa_kem_modulus_sizes, NULL),
     TEST_DECL(test_rsa_key_integrity, NULL),
     TEST_DECL(test_rsa_concurrent_ops, NULL),
     TEST_DECL(test_rsa_encoder_import_object, NULL),
