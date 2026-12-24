@@ -244,6 +244,7 @@ int test_des3_tls_cbc(void *data);
 #endif
 
 #ifdef HAVE_AES_KEYWRAP
+int test_aes_wrap_custom_icv(void *data);
 int test_aes_wrap_size_query(void *data);
 #endif
 
