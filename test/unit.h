@@ -123,6 +123,24 @@ typedef struct TEST_CASE {
 #endif
 } TEST_CASE;
 
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+#include <pthread.h>
+
+/* Holds worker threads until all have arrived, so they start together. */
+typedef struct TEST_GATE {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    int             waiting;
+    int             open;
+} TEST_GATE;
+
+#define TEST_GATE_INIT \
+    { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 }
+
+void test_gate_wait(TEST_GATE* gate);
+void test_gate_open(TEST_GATE* gate, int count);
+#endif
+
 int test_logging(void *data);
 int test_fips_v7_services(void *data);
 int test_ct_masks(void *data);
@@ -769,6 +787,7 @@ int test_mlx_encap_decap(void *data);
 int test_mlx_dup(void *data);
 int test_mlx_match(void *data);
 int test_mlkem_concurrent_ops(void *data);
+int test_mlkem_concurrent_first_use(void *data);
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -796,6 +815,7 @@ int test_mldsa_x509_sign_verify(void *data);
 int test_mldsa_encoder_import_object(void *data);
 int test_mldsa_cross_provider_raw(void *data);
 int test_mldsa_concurrent_ops(void *data);
+int test_mldsa_concurrent_first_use(void *data);
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

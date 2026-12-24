@@ -40,6 +40,7 @@
 #include <openssl/evp.h>
 #include <openssl/x509.h>
 #include <openssl/objects.h>
+#include <openssl/decoder.h>
 #include <openssl/err.h>
 
 #include "test_common.h"
@@ -731,6 +732,65 @@ static int test_should_skip_logic(void)
     return err;
 }
 
+#ifdef WP_HAVE_MLDSA
+/* Load DER without naming the key type, so every decoder may be offered it. */
+static EVP_PKEY* load_any(const unsigned char* der, size_t len)
+{
+    EVP_PKEY* pkey = NULL;
+    OSSL_DECODER_CTX* dctx;
+
+    dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "DER", NULL, NULL, 0, wpLibCtx,
+        NULL);
+    if (dctx != NULL) {
+        (void)OSSL_DECODER_from_data(dctx, &der, &len);
+        OSSL_DECODER_CTX_free(dctx);
+    }
+    return pkey;
+}
+
+/*
+ * TEST 5: loading a key of another type must not fire the ML-DSA CAST.
+ */
+static int test_foreign_load_no_mldsa_cast(void)
+{
+    static const struct {
+        const char*          desc;
+        const unsigned char* der;
+        size_t               len;
+    } keys[] = {
+        { "RSA PKCS#8", rsa_pkcs8_der, sizeof(rsa_pkcs8_der) },
+        { "RSA SPKI", rsa_spki_der, sizeof(rsa_spki_der) },
+        { "EC SPKI", ec_spki_der, sizeof(ec_spki_der) },
+        { "DH PKCS#8", dh_pkcs8_der, sizeof(dh_pkcs8_der) },
+    };
+    int err = 0;
+    size_t i;
+
+    TEST_INFO("Test 5: foreign key load must not fire ML-DSA CAST");
+
+    for (i = 0; (err == 0) && (i < sizeof(keys) / sizeof(keys[0])); i++) {
+        EVP_PKEY* pkey = load_any(keys[i].der, keys[i].len);
+
+        if (pkey == NULL) {
+            TEST_ERROR("  Failed to load %s", keys[i].desc);
+            err = TEST_FAILURE;
+        }
+        else if (wc_GetCastStatus_fips(FIPS_CAST_ML_DSA)
+                == FIPS_CAST_STATE_SUCCESS) {
+            TEST_ERROR("  REGRESSION: ML-DSA CAST fired by the time %s loaded",
+                keys[i].desc);
+            err = TEST_FAILURE;
+        }
+        EVP_PKEY_free(pkey);
+    }
+
+    if (err == 0) {
+        TEST_INFO("  PASSED");
+    }
+    return err;
+}
+#endif /* WP_HAVE_MLDSA */
+
 #endif /* HAVE_FIPS */
 
 static int load_provider(void)
@@ -792,6 +852,12 @@ int main(void)
     if (rc == TEST_SUCCESS && test_owned_keys_load() != TEST_SUCCESS) {
         rc = TEST_FAILURE;
     }
+#ifdef WP_HAVE_MLDSA
+    if (rc == TEST_SUCCESS && test_foreign_load_no_mldsa_cast() !=
+            TEST_SUCCESS) {
+        rc = TEST_FAILURE;
+    }
+#endif
 
     TEST_INFO("========================================");
     if (rc == TEST_SUCCESS) {

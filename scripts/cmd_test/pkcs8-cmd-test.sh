@@ -86,13 +86,14 @@ for algorithm in ML-DSA-44 ML-DSA-65 ML-DSA-87; do
     fi
 done
 
+# genpkey can only write a key the provider has an encoder for.
 for algorithm in ML-KEM-512 ML-KEM-768 ML-KEM-1024; do
-    if $OPENSSL_BIN list -kem-algorithms -provider libwolfprov 2>/dev/null |
+    if $OPENSSL_BIN list -encoders -provider libwolfprov 2>/dev/null |
             grep -q "${algorithm}"; then
         test_pkey_cipher "${algorithm}" \
             "$OPENSSL_BIN genpkey -algorithm ${algorithm}"
     else
-        echo "[SKIP] ${algorithm} is unavailable in this OpenSSL/provider build"
+        echo "[SKIP] ${algorithm} has no key encoder in this OpenSSL/provider build"
     fi
 done
 

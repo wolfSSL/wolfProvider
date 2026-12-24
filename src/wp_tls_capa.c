@@ -168,7 +168,9 @@ static const OSSL_PARAM wp_param_group_list[][11] = {
     WP_TLS_GROUP_ENTRY_MLKEM( "MLKEM512"       , 15, "ML-KEM-512" ),
     WP_TLS_GROUP_ENTRY_MLKEM( "MLKEM768"       , 16, "ML-KEM-768" ),
     WP_TLS_GROUP_ENTRY_MLKEM( "MLKEM1024"      , 17, "ML-KEM-1024"),
+#ifdef WP_HAVE_X25519
     WP_TLS_GROUP_ENTRY_MLX(   "X25519MLKEM768"    , 18 ),
+#endif
     WP_TLS_GROUP_ENTRY_MLX(   "SecP256r1MLKEM768" , 19 ),
     WP_TLS_GROUP_ENTRY_MLX(   "SecP384r1MLKEM1024", 20 ),
 #endif

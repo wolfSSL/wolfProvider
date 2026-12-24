@@ -33,6 +33,18 @@
 
 #include <wolfssl/wolfcrypt/wc_mldsa.h>
 
+#ifdef HAVE_FIPS
+#include <wolfssl/wolfcrypt/fips_test.h>
+
+static const int wp_mldsa_decode_nids[] = {
+    NID_ML_DSA_44,
+    NID_ML_DSA_65,
+    NID_ML_DSA_87
+};
+#define WP_MLDSA_DECODE_NIDS_CNT  \
+    (sizeof(wp_mldsa_decode_nids) / sizeof(*wp_mldsa_decode_nids))
+#endif /* HAVE_FIPS */
+
 /** Supported selections (key parts) in this key manager for ML-DSA. */
 #define WP_MLDSA_POSSIBLE_SELECTIONS                                           \
     (OSSL_KEYMGMT_SELECT_KEYPAIR | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS)
@@ -269,6 +281,15 @@ static wp_MlDsa* wp_mldsa_new(WOLFPROV_CTX* provCtx, const wp_MlDsaData* data)
     wp_MlDsa* mldsa = NULL;
 
     if (wolfssl_prov_is_running()) {
+        /* Run the FIPS self tests once, under their locks, before wolfCrypt
+         * can start them lazily in several threads at once. HMAC goes first:
+         * it gates the pre-hash and, in some modules, SHAKE. */
+    #ifdef WP_HAVE_HMAC
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_HMAC);
+    #endif
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_SHAKE);
+        WP_CHECK_FIPS_ALGO_PTR(WP_CAST_ALGO_MLDSA);
+
         mldsa = (wp_MlDsa*)OPENSSL_zalloc(sizeof(*mldsa));
     }
     if (mldsa != NULL) {
@@ -409,14 +430,19 @@ static wp_MlDsa* wp_mldsa_dup(const wp_MlDsa* src, int selection)
             ok = 0;
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ExportPrivRaw((wc_MlDsaKey*)&src->key, privBuf,
                 &privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
         }
         if (ok) {
+            /* FIPS Ready 5.9.2 locks private key import as well as export. */
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ImportPrivRaw(&dst->key, privBuf, privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -561,13 +587,17 @@ static int wp_mldsa_match(const wp_MlDsa* a, const wp_MlDsa* b, int selection)
             ok = 0;
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ExportPrivRaw((wc_MlDsaKey*)&a->key, bufA, &lenA);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ExportPrivRaw((wc_MlDsaKey*)&b->key, bufB, &lenB);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -626,8 +656,10 @@ static int wp_mldsa_import(wp_MlDsa* mldsa, int selection,
             ok = 0;
         }
         if (ok && (privData != NULL)) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ImportPrivRaw(&mldsa->key, privData,
                 (word32)privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -781,7 +813,9 @@ static int wp_mldsa_export(wp_MlDsa* mldsa, int selection,
             ok = 0;
         }
         if (ok) {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_MlDsaKey_ExportPrivRaw(&mldsa->key, privBuf, &privLen);
+            PRIVATE_KEY_LOCK();
             if (rc != 0) {
                 ok = 0;
             }
@@ -914,8 +948,10 @@ static int wp_mldsa_get_params(wp_MlDsa* mldsa, OSSL_PARAM params[])
             }
             else {
                 outLen = (word32)p->data_size;
+                PRIVATE_KEY_UNLOCK();
                 rc = wc_MlDsaKey_ExportPrivRaw(&mldsa->key,
                     (unsigned char*)p->data, &outLen);
+                PRIVATE_KEY_LOCK();
                 if (rc != 0) {
                     ok = 0;
                 }
@@ -1472,14 +1508,20 @@ static int wp_mldsa_decode(wp_MlDsaEncDecCtx* ctx, OSSL_CORE_BIO* cBio,
 
     if (ok) {
         ctx->selection = selection;
+        ok = wp_read_der_bio(ctx->provCtx, cBio, &data, &len);
+    }
+#ifdef HAVE_FIPS
+    if (ok && wp_decode_should_skip(FIPS_CAST_ML_DSA, data, len,
+            wp_mldsa_decode_nids, WP_MLDSA_DECODE_NIDS_CNT)) {
+        decoded = 0;
+        ok = 0;
+    }
+#endif
+    if (ok) {
         mldsa = ctx->newKey(ctx->provCtx);
         if (mldsa == NULL) {
             ok = 0;
         }
-    }
-
-    if (ok) {
-        ok = wp_read_der_bio(ctx->provCtx, cBio, &data, &len);
     }
     if (ok) {
         rc = ctx->decode(data, &idx, (void*)&mldsa->key, len);
@@ -1809,8 +1851,14 @@ static int wp_mldsa_pub_decode(const byte* input, word32* inOutIdx, void* key,
 static int wp_mldsa_priv_decode(const byte* input, word32* inOutIdx, void* key,
     word32 inSz)
 {
-    return wc_MlDsaKey_PrivateKeyDecode((wc_MlDsaKey*)key, input, inSz,
+    int rc;
+
+    PRIVATE_KEY_UNLOCK();
+    rc = wc_MlDsaKey_PrivateKeyDecode((wc_MlDsaKey*)key, input, inSz,
         inOutIdx);
+    PRIVATE_KEY_LOCK();
+
+    return rc;
 }
 
 /**
@@ -1845,10 +1893,12 @@ static int wp_mldsa_priv_encode(void* key, byte* output, word32 inLen)
     /* Prefer the form that carries the public key so a reloaded key can be
      * used to build a certificate; fall back to the private-only encoding when
      * the public part is not available. */
+    PRIVATE_KEY_UNLOCK();
     ret = wc_MlDsaKey_KeyToDer((wc_MlDsaKey*)key, output, inLen);
     if (ret <= 0) {
         ret = wc_MlDsaKey_PrivateKeyToDer((wc_MlDsaKey*)key, output, inLen);
     }
+    PRIVATE_KEY_LOCK();
     return ret;
 }
 

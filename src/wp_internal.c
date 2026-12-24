@@ -96,6 +96,18 @@ typedef struct wp_cast_algo_state {
 
 static wp_cast_algo_state castAlgos[WP_CAST_ALGO_COUNT];
 
+/* The flag is read without the mutex, so it needs acquire/release ordering.
+ * Without the builtins every check takes the mutex instead. */
+#if defined(__GNUC__) || defined(__clang__)
+    #define WP_CAST_IS_DONE(algo) \
+        (__atomic_load_n(&castAlgos[algo].init, __ATOMIC_ACQUIRE) != 0)
+    #define WP_CAST_SET_DONE(algo) \
+        __atomic_store_n(&castAlgos[algo].init, 1, __ATOMIC_RELEASE)
+#else
+    #define WP_CAST_IS_DONE(algo)   0
+    #define WP_CAST_SET_DONE(algo)  castAlgos[algo].init = 1
+#endif
+
 static CRYPTO_ONCE castAlgosOnce = CRYPTO_ONCE_STATIC_INIT;
 
 /**
@@ -122,6 +134,43 @@ int wp_init_cast_mutexes(void)
     return CRYPTO_THREAD_run_once(&castAlgosOnce, wolfprov_init_cast_mutex);
 }
 
+#if defined(WP_HAVE_SHAKE_128) || defined(WP_HAVE_SHAKE_256)
+/**
+ * Run the self-test that gates SHAKE by using it once.
+ *
+ * The CAST id behind SHAKE differs between FIPS modules, so it is not named.
+ *
+ * @return  0 on success, negative on failure.
+ */
+static int wp_cast_warm_shake(void)
+{
+    wc_Shake shake;
+    byte buf[1] = { 0 };
+    int rc;
+
+#ifdef WP_HAVE_SHAKE_256
+    rc = wc_InitShake256(&shake, NULL, INVALID_DEVID);
+    if (rc == 0) {
+        rc = wc_Shake256_Update(&shake, buf, sizeof(buf));
+        if (rc == 0) {
+            rc = wc_Shake256_Final(&shake, buf, sizeof(buf));
+        }
+        wc_Shake256_Free(&shake);
+    }
+#else
+    rc = wc_InitShake128(&shake, NULL, INVALID_DEVID);
+    if (rc == 0) {
+        rc = wc_Shake128_Update(&shake, buf, sizeof(buf));
+        if (rc == 0) {
+            rc = wc_Shake128_Final(&shake, buf, sizeof(buf));
+        }
+        wc_Shake128_Free(&shake);
+    }
+#endif
+    return rc;
+}
+#endif
+
 /**
  * Initialize a CAST self-test for a specific algorithm.
  *
@@ -142,7 +191,7 @@ int wp_init_cast(int algo)
         return 0;
     }
 
-    if (castAlgos[algo].init == 0) {
+    if (!WP_CAST_IS_DONE(algo)) {
         if (wp_lock(&castAlgos[algo].mutex) != 1) {
             WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
                 "FIPS CAST initialization failed: unable to acquire lock");
@@ -206,13 +255,34 @@ int wp_init_cast(int algo)
                     }
                     break;
 #endif
+#ifdef WP_HAVE_MLKEM
+                case WP_CAST_ALGO_MLKEM:
+                    if (wc_RunCast_fips(FIPS_CAST_ML_KEM) != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
+#ifdef WP_HAVE_MLDSA
+                case WP_CAST_ALGO_MLDSA:
+                    if (wc_RunCast_fips(FIPS_CAST_ML_DSA) != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
+#if defined(WP_HAVE_SHAKE_128) || defined(WP_HAVE_SHAKE_256)
+                case WP_CAST_ALGO_SHAKE:
+                    if (wp_cast_warm_shake() != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
                 default:
                     ok = 0;
                     break;
             }
 
             if (ok) {
-                castAlgos[algo].init = 1;
+                WP_CAST_SET_DONE(algo);
             }
         }
         if (wp_unlock(&castAlgos[algo].mutex) != 1) {

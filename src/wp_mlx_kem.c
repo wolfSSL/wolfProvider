@@ -31,7 +31,9 @@
 #ifdef WP_HAVE_MLKEM
 
 #include <wolfssl/wolfcrypt/wc_mlkem.h>
+#ifdef WP_HAVE_X25519
 #include <wolfssl/wolfcrypt/curve25519.h>
+#endif
 #include <wolfssl/wolfcrypt/ecc.h>
 
 /** Classical component is X25519 (must match wp_mlx_kmgmt.c). */
@@ -178,6 +180,7 @@ static int wp_mlx_kem_classical_encap(wp_MlxCtx* ctx, unsigned char* cbuf,
     word32 pubLen = data->classicalPubSize;
     word32 ssLen = data->classicalShSecSize;
 
+#ifdef WP_HAVE_X25519
     if (data->classicalType == WP_MLX_CLASSICAL_X25519) {
         curve25519_key eph;
 
@@ -208,7 +211,9 @@ static int wp_mlx_kem_classical_encap(wp_MlxCtx* ctx, unsigned char* cbuf,
         }
         wc_curve25519_free(&eph);
     }
-    else {
+    else
+#endif
+    {
         ecc_key eph;
 
         rc = wc_ecc_init(&eph);
@@ -343,6 +348,7 @@ static int wp_mlx_kem_classical_decap(wp_MlxCtx* ctx, const unsigned char* cbuf,
     const wp_MlxData* data = wp_mlx_get_data(ctx->mlx);
     word32 ssLen = data->classicalShSecSize;
 
+#ifdef WP_HAVE_X25519
     if (data->classicalType == WP_MLX_CLASSICAL_X25519) {
         curve25519_key peer;
 
@@ -367,7 +373,9 @@ static int wp_mlx_kem_classical_decap(wp_MlxCtx* ctx, const unsigned char* cbuf,
         }
         wc_curve25519_free(&peer);
     }
-    else {
+    else
+#endif
+    {
         ecc_key peer;
         ecc_key* priv = (ecc_key*)wp_mlx_get_classical_key(ctx->mlx);
 
@@ -460,8 +468,10 @@ static int wp_mlx_kem_decapsulate(wp_MlxCtx* ctx, unsigned char* out,
     if (wp_lock(wp_mlx_get_mutex(ctx->mlx)) != 1) {
         return 0;
     }
+    PRIVATE_KEY_UNLOCK();
     rc = wc_MlKemKey_Decapsulate((MlKemKey*)wp_mlx_get_mlkem_key(ctx->mlx),
         mlkemSs, mlkemCt, data->mlkemCtSize);
+    PRIVATE_KEY_LOCK();
     if (rc != 0) {
         ok = 0;
     }

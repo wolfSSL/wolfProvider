@@ -383,10 +383,14 @@ static int wc_mlkem_decap_direct(const char* alg, const unsigned char* priv,
     int type = mlkem_name_to_type(alg);
 
     if (wc_MlKemKey_Init(&key, type, NULL, INVALID_DEVID) != 0) return 0;
+    PRIVATE_KEY_UNLOCK();
     rc = wc_MlKemKey_DecodePrivateKey(&key, priv, (word32)privLen);
+    PRIVATE_KEY_LOCK();
     if (rc != 0) { wc_MlKemKey_Free(&key); return 0; }
     if (ssCap < WC_ML_KEM_SS_SZ) { wc_MlKemKey_Free(&key); return 0; }
+    PRIVATE_KEY_UNLOCK();
     rc = wc_MlKemKey_Decapsulate(&key, ss, ct, (word32)ctLen);
+    PRIVATE_KEY_LOCK();
     wc_MlKemKey_Free(&key);
     return rc == 0;
 }
@@ -456,15 +460,19 @@ static int wc_mldsa_sign_direct(const char* alg, const unsigned char* priv,
     if (wc_MlDsaKey_SetParams(&key, level) != 0) {
         wc_MlDsaKey_Free(&key); return 0;
     }
+    PRIVATE_KEY_UNLOCK();
     rc = wc_MlDsaKey_ImportPrivRaw(&key, priv, (word32)privLen);
+    PRIVATE_KEY_LOCK();
     if (rc != 0) { wc_MlDsaKey_Free(&key); return 0; }
     sigSz = wc_MlDsaKey_SigSize(&key);
     if (sigSz <= 0) { wc_MlDsaKey_Free(&key); return 0; }
     *sig = OPENSSL_malloc(sigSz);
     if (*sig == NULL) { wc_MlDsaKey_Free(&key); return 0; }
     outLen = (word32)sigSz;
+    PRIVATE_KEY_UNLOCK();
     rc = wc_MlDsaKey_SignCtx(&key, NULL, 0, *sig, &outLen, msg, (word32)msgLen,
         &g_rng);
+    PRIVATE_KEY_LOCK();
     wc_MlDsaKey_Free(&key);
     if (rc != 0) { OPENSSL_free(*sig); *sig = NULL; return 0; }
     *sigLen = outLen;
@@ -1182,7 +1190,10 @@ int main(int argc, char* argv[])
 #ifdef WP_PQC_INTEROP_MLKEM_MLDSA
     const char* groups[] = {
         "MLKEM512", "MLKEM768", "MLKEM1024",
-        "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"
+    #ifdef WP_HAVE_X25519
+        "X25519MLKEM768",
+    #endif
+        "SecP256r1MLKEM768", "SecP384r1MLKEM1024"
     };
     const char* mlkem[] = { "ML-KEM-512", "ML-KEM-768", "ML-KEM-1024" };
     const char* mldsa[] = { "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" };

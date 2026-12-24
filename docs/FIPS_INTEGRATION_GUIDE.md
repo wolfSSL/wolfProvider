@@ -155,7 +155,8 @@ certificate, so the module version it selects moves with the bundle:
 |-------------------|-----------------------------|
 | 5.6.6 to 5.7.0 | `HAVE_FIPS_VERSION=5` |
 | 5.7.2 to 5.9.1 | `HAVE_FIPS_VERSION=7` |
-| 5.9.2 and newer | `HAVE_FIPS_VERSION=8` |
+| 5.9.2 | `HAVE_FIPS_VERSION=8` |
+| 5.9.4 and newer | `HAVE_FIPS_VERSION=7` |
 
 When you need to pin a specific generation rather than tracking `ready`, use
 the alias that the bundle's own `configure.ac` accepts; these differ per
@@ -173,6 +174,23 @@ The FIPS Ready bundles are published as
 ./scripts/fetch-fips-ready.sh --latest    # newest hosted bundle
 ./scripts/fetch-fips-ready.sh 5.9.2       # download + extract, prints the path
 ```
+
+### Post-Quantum (ML-KEM and ML-DSA)
+
+ML-KEM and ML-DSA are inside the FIPS boundary from FIPS v7 on, which the
+FIPS Ready bundles carry from 5.9.2. They stay opt-in and need OpenSSL 3.6 or
+later:
+
+```bash
+./scripts/build-wolfprovider.sh --fips-bundle=/path/to/fips-bundle --fips-check=ready \
+    --enable-mlkem --enable-mldsa
+```
+
+This covers ML-KEM-512/768/1024, ML-DSA-44/65/87 and the TLS 1.3 hybrid groups
+SecP256r1MLKEM768 and SecP384r1MLKEM1024. X25519MLKEM768 is left out because
+the FIPS module has no Curve25519. SLH-DSA and LMS are not available in FIPS
+builds, so `--enable-pqc`, `--enable-slhdsa` and `--enable-lms` are rejected.
+An older FIPS module stops the build with an error.
 
 ---
 
@@ -290,6 +308,7 @@ Always use `--distclean` when switching between production and testing builds:
 | Symmetric | AES-128/192/256 (ECB, CBC, CTR, GCM, CCM) |
 | Asymmetric | RSA (2048+), ECDSA (P-256, P-384, P-521) |
 | Key Exchange | ECDH (P-256, P-384, P-521), DH (FFDHE-2048+) |
+| Post-Quantum | ML-KEM-512/768/1024, ML-DSA-44/65/87 (opt-in, FIPS v7 or FIPS Ready 5.9.2+) |
 | MACs | HMAC, CMAC, GMAC |
 | KDFs | HKDF, PBKDF2, TLS1.3 KDF, TLS PRF |
 

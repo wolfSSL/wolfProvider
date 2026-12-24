@@ -5,7 +5,8 @@ name: Nightly FIPS Ready Bundle Tests
 # anchors plus the newest) to keep PR turnaround short; this restores the
 # versions it drops. Both sets are resolved at run time by
 # _discover-versions.yml, so a new FIPS Ready release joins the sweep on its
-# own.
+# own. Every bundle whose FIPS module carries ML-KEM and ML-DSA is swept a
+# second time with them enabled.
 
 on:
   workflow_call: {}
@@ -104,10 +105,16 @@ jobs:
         run: |
           echo "::error::FIPS Ready bundle discovery failed and fell back to a single floor version; refusing to report success on a silently degraded matrix. See the discover_versions job log."
           exit 1
+      # An empty list would drop every PQC leg and still report green.
+      - name: Fail if no FIPS Ready PQC leg was resolved
+        if: needs.discover_versions.outputs.fips_ready_pqc_include == '' || needs.discover_versions.outputs.fips_ready_pqc_include == '[]'
+        run: |
+          echo "::error::No FIPS Ready bundle resolved for the ML-KEM and ML-DSA legs; refusing to report success with FIPS PQC untested. See the discover_versions job log."
+          exit 1
 
   fips_ready_test:
     needs: [discover_versions, require_fips_resolved]
-    name: Nightly FIPS Ready ${{ matrix.wolfssl_bundle_ref }} (${{ matrix.openssl_ref }})
+    name: Nightly FIPS Ready ${{ matrix.wolfssl_bundle_ref }} (${{ matrix.openssl_ref }})${{ matrix.pqc && ' PQC' || '' }}
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -118,6 +125,8 @@ jobs:
       matrix:
         wolfssl_bundle_ref: ${{ fromJson(needs.discover_versions.outputs.fips_ready_all_array) }}
         openssl_ref: ${{ fromJson(needs.discover_versions.outputs.openssl_latest_ref_array) }}
+        pqc: [ false ]
+        include: ${{ fromJson(needs.discover_versions.outputs.fips_ready_pqc_include) }}
     steps:
       - name: Checkout wolfProvider
         uses: actions/checkout@v4
@@ -134,7 +143,7 @@ jobs:
           # The build below sets WOLFPROV_FIPS_FORCE_FAIL, which adds
           # -DHAVE_FORCE_FIPS_FAILURE to the wolfSSL build; key the cached
           # install on it so a wolfSSL built without the define is never reused.
-          extra_key: forcefail
+          extra_key: forcefail${{ matrix.pqc && '-pqc' || '' }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download FIPS Ready Bundle
@@ -150,7 +159,8 @@ jobs:
           OPENSSL_TAG=${{ matrix.openssl_ref }} \
           WOLFPROV_FIPS_FORCE_FAIL=1 \
           ./scripts/build-wolfprovider.sh --fips-bundle="$FIPS_BUNDLE_PATH" \
-          --fips-check=ready --wolfssl-ver=v${{matrix.wolfssl_bundle_ref}}-stable
+          --fips-check=ready --wolfssl-ver=v${{matrix.wolfssl_bundle_ref}}-stable \
+          ${{ matrix.pqc && '--enable-mlkem --enable-mldsa' || '' }}
 
       - name: Report resolved FIPS module version
         run: |
@@ -197,3 +207,29 @@ jobs:
           export WOLFSSL_ISFIPS=1
           source scripts/env-setup
           ./test/standalone/tests/fips_status/run.sh
+
+      # The suite run above warms every self-test first. A fresh process per
+      # test is what catches a private key lock or CAST missed on a cold start.
+      - name: Run FIPS PQC unit tests
+        if: matrix.pqc
+        run: |
+          export LD_LIBRARY_PATH="$(pwd)/wolfssl-install/lib:$(pwd)/openssl-install/lib:$(pwd)/openssl-install/lib64"
+          tests=$(./test/unit.test --list) || exit 1
+          for want in test_mlkem_keygen test_mlx_encap_decap test_mldsa_sign_verify; do
+            if ! printf '%s\n' "$tests" | grep -q "$want"; then
+              echo "::error::$want is missing, so PQC was not built into the FIPS provider"
+              exit 1
+            fi
+          done
+          for i in $(printf '%s\n' "$tests" | grep -iE 'mlkem|mldsa|mlx' | grep -oE '^ *[0-9]+'); do
+            echo "== PQC unit test $i =="
+            ./test/unit.test "$i" || exit 1
+          done
+
+      # TLS 1.3 handshakes on the ML-KEM and hybrid groups against the OpenSSL
+      # default provider, plus raw key, ciphertext and signature interop.
+      - name: Run FIPS PQC interop
+        if: matrix.pqc
+        run: |
+          LD_LIBRARY_PATH="$(pwd)/wolfssl-install/lib:$(pwd)/openssl-install/lib:$(pwd)/openssl-install/lib64" \
+            ./test/pqc_interop.test
