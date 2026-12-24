@@ -458,6 +458,10 @@ static int wp_ed25519_digest_verify(wp_EcxSigCtx *ctx, unsigned char *sig,
     if (ok && ((!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(tbsLen)))) {
         ok = 0;
     }
+    /* A private-only key has no public half until it is derived. */
+    if (ok && (!wp_ecx_ensure_pub(ctx->ecx))) {
+        ok = 0;
+    }
     if (ok) {
         int res = 0;
         int rc = 0;
@@ -674,6 +678,10 @@ static int wp_ed448_digest_verify(wp_EcxSigCtx *ctx, unsigned char *sig,
         }
     }
     if (ok && ((!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(tbsLen)))) {
+        ok = 0;
+    }
+    /* A private-only key has no public half until it is derived. */
+    if (ok && (!wp_ecx_ensure_pub(ctx->ecx))) {
         ok = 0;
     }
     if (ok) {
