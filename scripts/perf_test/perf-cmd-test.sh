@@ -123,9 +123,11 @@ generate_inputs() {
     gen_or_die dd if=/dev/urandom of="$IN" bs=4096 count=1
     gen_or_die dd if=/dev/urandom of="$SIGIN" bs=32 count=1
     gen_or_die "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$OUTDIR/rsa.pem"
-    gen_or_die "$OPENSSL_BIN" genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$OUTDIR/dh1.pem"
-    gen_or_die "$OPENSSL_BIN" genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$OUTDIR/dh2.pem"
-    gen_or_die "$OPENSSL_BIN" pkey -in "$OUTDIR/dh2.pem" -pubout -out "$OUTDIR/dh2_pub.pem"
+    if [ "$HAVE_DH" = "1" ]; then
+        gen_or_die "$OPENSSL_BIN" genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$OUTDIR/dh1.pem"
+        gen_or_die "$OPENSSL_BIN" genpkey -algorithm DH -pkeyopt group:ffdhe2048 -out "$OUTDIR/dh2.pem"
+        gen_or_die "$OPENSSL_BIN" pkey -in "$OUTDIR/dh2.pem" -pubout -out "$OUTDIR/dh2_pub.pem"
+    fi
 }
 
 write_baseline() {
@@ -239,6 +241,14 @@ fi
 TOL=0.25
 if [ -f "$BASELINE" ]; then
     TOL=$(jq -r '.tolerance // 0.25' "$BASELINE")
+fi
+
+HAVE_DH=1
+use_wolf_provider >/dev/null 2>&1
+if dh_unavailable; then
+    HAVE_DH=0
+    unset 'CMDS[-1]'
+    echo "[SKIP] dh-derive: DH is not built into this FIPS wolfSSL"
 fi
 
 generate_inputs

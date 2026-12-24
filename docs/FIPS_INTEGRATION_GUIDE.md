@@ -321,6 +321,25 @@ Defining `WP_ALLOW_NON_FIPS` when building wolfProvider explicitly opts out of
 these restrictions, provided the underlying wolfCrypt algorithms are compiled
 in. This override is disabled by default and permits non-FIPS operations.
 
+### FIPS v7
+
+With wolfCrypt FIPS v7, these fail with an error:
+
+| Category | Not available |
+|----------|---------------|
+| RSA | Keys under 2048 bits, SHA-1 signatures (sign and verify), X9.31 and unpadded signatures, PSS salt longer than the hash |
+| Curves | P-192, secp256k1, Brainpool, X25519, X448, SHA-1 signatures, ECDH with the X9.63 KDF |
+| DH and DSA | All, including FFDHE groups |
+| AES | GCM and GMAC IVs under 96 bits, GCM tags under 96 bits, CTS, SIV, key wrap with padding or a custom check value |
+| KDFs | KBKDF, KRB5KDF, PKCS12KDF, X9.63 KDF, PBKDF1, scrypt, HKDF with SHA-1 or SHA-224, TLS 1.0 PRF, TLS 1.2 without extended master secret |
+| PBKDF2 | Salt under 128 bits, fewer than 1,000 iterations, output under 112 bits |
+| Other | MD2, MD4, MD5, RIPEMD-160, BLAKE2, SM3, SM4, DES, 3DES, RC4, ChaCha20, Poly1305, Camellia, KMAC |
+
+Any other operation that is outside the FIPS module boundary, or that wolfCrypt
+does not accept, is not available either. Building with `WP_ALLOW_NON_FIPS` turns
+off wolfProvider's checks, but not wolfCrypt's. For questions about approved
+services, contact [wolfSSL support](mailto:support@wolfssl.com).
+
 ---
 
 ## Troubleshooting

@@ -185,9 +185,23 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_fips_legacy_algorithms, NULL),
     TEST_DECL(test_fips_legacy_kdfs, NULL),
     TEST_DECL(test_fips_legacy_key_decrypt, NULL),
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    TEST_DECL(test_fips_v7_services, NULL),
+#endif
 #endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
+#ifdef WC_HAVE_FIPS_INDICATOR
+    TEST_DECL(test_fips_v7_rejections, NULL),
+#endif
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    #ifdef WP_HAVE_PBE
+    TEST_DECL(test_fips_v7_pbkdf2_iterations, NULL),
+    #endif
+    #if defined(WP_HAVE_RSA) && defined(WP_HAVE_PKCS8_ENC)
+    TEST_DECL(test_fips_v7_key_import_pbkdf2, NULL),
+    #endif
+#endif
 #ifdef WP_HAVE_SHA1
     TEST_DECL(test_sha, NULL),
 #endif
@@ -265,10 +279,14 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_hkdf, NULL),
     TEST_DECL(test_hkdf_dup, NULL),
 #endif
-#ifdef WP_HAVE_KBKDF
+#if defined(WP_HAVE_KBKDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_kbkdf, NULL),
 #endif
-#ifdef WP_HAVE_KRB5KDF
+#if defined(WP_HAVE_KRB5KDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_krb5kdf, NULL),
 #endif
 #ifdef WP_HAVE_SSHKDF
@@ -316,7 +334,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_cfb_reinit, NULL),
     TEST_DECL(test_aes_cfb_large_update, NULL),
 #endif
-#ifdef WP_HAVE_AESCTS
+#if defined(WP_HAVE_AESCTS) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_aes128_cts, NULL),
     TEST_DECL(test_aes256_cts, NULL),
     TEST_DECL(test_aes_cts_modes, NULL),
@@ -331,6 +351,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes_xts_params, NULL),
 #endif
 #ifdef HAVE_AES_KEYWRAP
+    TEST_DECL(test_aes_wrap_custom_icv, NULL),
     TEST_DECL(test_aes_wrap_size_query, NULL),
 #endif
     TEST_DECL(test_cipher_null_zero, NULL),
@@ -419,11 +440,20 @@ TEST_CASE test_case[] = {
 #endif /* WP_HAVE_DH */
 #ifdef WP_HAVE_RSA
     TEST_DECL(test_rsa_sign_sha1, NULL),
+    #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+    TEST_DECL(test_rsa_verify_sha1, NULL),
+    #endif
+    #ifdef WP_HAVE_SHA256
+    TEST_DECL(test_rsa_pss_mgf1_reject_atomic, NULL),
+    #endif
     TEST_DECL(test_rsa_sign_verify_pkcs1, NULL),
     TEST_DECL(test_rsa_sign_verify_recover_pkcs1, NULL),
     TEST_DECL(test_rsa_verify_recover, NULL),
     TEST_DECL(test_rsa_sign_verify_pss, NULL),
+#if !defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS)
     TEST_DECL(test_rsa_sign_verify_x931, NULL),
+#endif
     TEST_DECL(test_rsa_verify_short_sig, NULL),
     TEST_DECL(test_rsa_enc_dec_pkcs1, NULL),
     TEST_DECL(test_rsa_enc_dec_oaep, NULL),
@@ -511,12 +541,15 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdh_invalid_curve_peer, NULL),
         #endif
         TEST_DECL(test_ecdh_p256, NULL),
-        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
+        /* A FIPS v7 module refuses the X9.63 KDF: test_fips_v7_rejections. */
+        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_x963_kdf, NULL),
         #endif
         #if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
             defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && \
-            !defined(OPENSSL_NO_CMS)
+            !defined(OPENSSL_NO_CMS) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_cms_kari, NULL),
         #endif
     #endif
@@ -525,6 +558,9 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdsa_p256, NULL),
         TEST_DECL(test_ecdsa_verify_undersized_hash, NULL),
         TEST_DECL(test_ecdsa_verify_md_len_mismatch, NULL),
+        #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+        TEST_DECL(test_ecdsa_verify_sha1, NULL),
+        #endif
         TEST_DECL(test_ecdsa_setup_md_reject_atomic, NULL),
     #endif
     TEST_DECL(test_ec_decode, NULL),

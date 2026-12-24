@@ -61,18 +61,6 @@ else
 fi
 test_pkey_cipher "rsa" "$OPENSSL_BIN genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048"
 
-# wolfSSL 5.9.4+ leaves DH out of FIPS v7+ builds by default (outside boundary),
-# so skip only on a successful listing from a loaded FIPS provider without DH.
-dh_unavailable() {
-    local managers
-
-    [ "${WOLFSSL_ISFIPS:-0}" = "1" ] || return 1
-    managers=$($OPENSSL_BIN list -key-managers -provider libwolfprov \
-        2>/dev/null) || return 1
-    printf '%s\n' "$managers" | grep -q "rsaEncryption" || return 1
-    ! printf '%s\n' "$managers" | grep -q "dhKeyAgreement"
-}
-
 # DH requires a generated parameter file before the private key can be made.
 use_wolf_provider
 if dh_unavailable; then

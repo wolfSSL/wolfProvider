@@ -71,7 +71,7 @@ static wp_Krb5kdfCtx* wp_kdf_krb5kdf_new(WOLFPROV_CTX* provCtx)
 {
     wp_Krb5kdfCtx* ctx = NULL;
 
-    if (wolfssl_prov_is_running()) {
+    if (wolfssl_prov_is_running() && wp_fips_service_ok("KRB5KDF")) {
         ctx = OPENSSL_zalloc(sizeof(*ctx));
     }
     if (ctx != NULL) {

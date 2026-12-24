@@ -265,3 +265,15 @@ can_compare_providers() {
     fi
     return 0  # Can compare - normal mode
 }
+
+# wolfSSL 5.9.4+ leaves DH out of FIPS v7+ builds by default (outside boundary),
+# so skip only on a successful listing from a loaded FIPS provider without DH.
+dh_unavailable() {
+    local managers
+
+    [ "${WOLFSSL_ISFIPS:-0}" = "1" ] || return 1
+    managers=$($OPENSSL_BIN list -key-managers -provider libwolfprov \
+        2>/dev/null) || return 1
+    printf '%s\n' "$managers" | grep -q "rsaEncryption" || return 1
+    ! printf '%s\n' "$managers" | grep -q "dhKeyAgreement"
+}

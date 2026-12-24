@@ -24,6 +24,7 @@
 #include <openssl/err.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/params.h>
+#include <openssl/proverr.h>
 #include <openssl/bn.h>
 
 int test_digest_sign(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *data,
@@ -180,6 +181,72 @@ int test_pkey_verify(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
     EVP_PKEY_CTX_free(ctx);
 
     return err;
+}
+
+/* Verify with wolfProvider a signature from OpenSSL, naming the digests.
+ * Returns TEST_VERIFY_OK, or TEST_VERIFY_MD_REFUSED or TEST_VERIFY_MGF1_REFUSED
+ * when naming that digest failed, or TEST_VERIFY_ERROR for anything else. */
+int test_verify_named_md(EVP_PKEY *pkey, int padMode, const EVP_MD *md,
+    const EVP_MD *mgf1Md, int preHashed)
+{
+    int res = TEST_VERIFY_ERROR;
+    int ok;
+    unsigned char msg[64];
+    unsigned char hash[EVP_MAX_MD_SIZE];
+    unsigned char sig[512];
+    size_t hashLen = 0;
+    size_t sigLen = sizeof(sig);
+    const char *mdName = EVP_MD_get0_name(md);
+    EVP_MD_CTX *mdCtx = EVP_MD_CTX_new();
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+    EVP_PKEY_CTX *pctx = ctx;
+
+    ok = (mdCtx != NULL) && (ctx != NULL) &&
+        (RAND_bytes(msg, sizeof(msg)) == 1) &&
+        (EVP_Q_digest(osslLibCtx, mdName, NULL, msg, sizeof(msg), hash,
+            &hashLen) == 1) &&
+        (test_digest_sign(pkey, osslLibCtx, msg, sizeof(msg), mdName, mgf1Md,
+            sig, &sigLen, padMode, RSA_PSS_SALTLEN_DIGEST) == 0);
+    if (ok && preHashed) {
+        ok = (EVP_PKEY_verify_init(ctx) == 1) && ((padMode == 0) ||
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, padMode) == 1));
+        if (ok && (EVP_PKEY_CTX_set_signature_md(ctx, md) != 1)) {
+            res = TEST_VERIFY_MD_REFUSED;
+            ok = 0;
+        }
+    }
+    else if (ok) {
+        if (EVP_DigestVerifyInit_ex(mdCtx, &pctx, mdName, wpLibCtx, NULL, pkey,
+                NULL) != 1) {
+            res = TEST_VERIFY_MD_REFUSED;
+            ok = 0;
+        }
+        ok = ok && ((padMode == 0) ||
+            (EVP_PKEY_CTX_set_rsa_padding(pctx, padMode) == 1));
+    }
+    if (ok && (padMode == RSA_PKCS1_PSS_PADDING)) {
+        ok = EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx,
+            RSA_PSS_SALTLEN_DIGEST) == 1;
+    }
+    if (ok && (mgf1Md != NULL) &&
+            (EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, mgf1Md) != 1)) {
+        res = TEST_VERIFY_MGF1_REFUSED;
+        ok = 0;
+    }
+    if (ok && preHashed) {
+        ok = EVP_PKEY_verify(ctx, sig, sigLen, hash, hashLen) == 1;
+    }
+    else if (ok) {
+        ok = EVP_DigestVerify(mdCtx, sig, sigLen, msg, sizeof(msg)) == 1;
+    }
+    if (ok) {
+        res = TEST_VERIFY_OK;
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_MD_CTX_free(mdCtx);
+
+    return res;
 }
 
 int test_pkey_verify_recover(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
@@ -464,11 +531,15 @@ int test_pki_cipher_encrypts(EVP_PKEY* pkey, const char* fmt,
 #endif /* WP_HAVE_PKCS8_ENC */
 }
 
+#define TEST_EPKI_REFUSED   2
+
 /* Encode as EncryptedPrivateKeyInfo with encProp, decode with decLibCtx and
- * check it matches; a wrong passphrase must fail. Drives both directions. */
-int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
-    const char* encProp, OSSL_LIB_CTX* decLibCtx)
+ * check it matches; a wrong passphrase must fail. Drives both directions.
+ * Returns TEST_EPKI_REFUSED when the decode fails with refusal, if not 0. */
+static int test_epki_run(EVP_PKEY* pkey, const char* fmt, const char* encProp,
+    OSSL_LIB_CTX* decLibCtx, int refusal)
 {
+    unsigned long code;
     int err = 0;
     EVP_PKEY* pkey2 = NULL;
     EVP_PKEY* badKey = NULL;
@@ -514,8 +585,17 @@ int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
             passLen) != 1;
     }
     if (err == 0) {
+        ERR_clear_error();
         err = OSSL_DECODER_from_data(dctx, &pp, &dataLen) != 1;
-        if (err) {
+        if (err && (refusal != 0)) {
+            while ((code = ERR_get_error()) != 0) {
+                if ((ERR_GET_LIB(code) == ERR_LIB_PROV) &&
+                        (ERR_GET_REASON(code) == refusal)) {
+                    err = TEST_EPKI_REFUSED;
+                }
+            }
+        }
+        else if (err) {
             PRINT_ERR_MSG("Failed to decode encrypted private key");
             ERR_print_errors_fp(stderr);
         }
@@ -563,6 +643,32 @@ int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
     EVP_PKEY_free(pkey2);
 
     return err;
+}
+
+int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
+    const char* encProp, OSSL_LIB_CTX* decLibCtx)
+{
+    return test_epki_run(pkey, fmt, encProp, decLibCtx, 0);
+}
+
+/* Import a key OpenSSL encrypted. OpenSSL before 3.2 writes a 64-bit salt,
+ * which a FIPS v7 build refuses. */
+int test_epki_from_openssl(EVP_PKEY* pkey, const char* fmt)
+{
+    int expected = 0;
+    int refusal = 0;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (OpenSSL_version_num() < 0x30200000L) {
+        PRINT_MSG("A 64-bit salt is refused");
+        expected = TEST_EPKI_REFUSED;
+        refusal = PROV_R_INVALID_SALT_LENGTH;
+    }
+#endif
+
+    return test_epki_run(pkey, fmt, "provider=default", wpLibCtx, refusal) !=
+        expected;
 }
 
 /**
