@@ -427,8 +427,10 @@ static int wp_aes_wrap_update(wp_AesWrapCtx *ctx, unsigned char *out,
             }
         }
         else {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_AesKeyUnWrap_ex(&ctx->aes, in, (word32)inLen, out, outSz,
                 iv);
+            PRIVATE_KEY_LOCK();
             if (rc <= 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesKeyUnWrap_ex", rc);
                 ok = 0;
@@ -444,8 +446,10 @@ static int wp_aes_wrap_update(wp_AesWrapCtx *ctx, unsigned char *out,
             }
         }
         else {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_AesKeyUnWrap(ctx->key, ctx->keyLen, in, inLen, out, outSz,
                 iv);
+            PRIVATE_KEY_LOCK();
             if (rc <= 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesKeyUnWrap", rc);
                 ok = 0;
