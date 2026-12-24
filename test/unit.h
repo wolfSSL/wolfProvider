@@ -456,6 +456,9 @@ int test_rsa_verify_recover(void *data);
 int test_rsa_sign_verify_pss(void *data);
 int test_rsa_sign_verify_x931(void *data);
 int test_rsa_verify_short_sig(void *data);
+#ifdef WP_HAVE_SHA256
+int test_rsa_verify_md_len_mismatch(void *data);
+#endif
 int test_rsa_enc_dec_pkcs1(void *data);
 int test_rsa_enc_dec_oaep(void *data);
 int test_rsa_enc_dec_nopad(void *data);

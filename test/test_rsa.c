@@ -1909,6 +1909,104 @@ int test_rsa_sign_verify_x931(void *data)
     return err;
 }
 
+#ifdef WP_HAVE_SHA256
+/* Returns 1 when the signature verified, 0 when it did not and -1 when the
+ * context could not be set up. */
+static int test_rsa_verify_pkcs1_md(EVP_PKEY *pkey, const EVP_MD *md,
+    const unsigned char *tbs, size_t tbsLen, const unsigned char *sig,
+    size_t sigLen)
+{
+    int res = -1;
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+
+    if ((ctx != NULL) && (EVP_PKEY_verify_init(ctx) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) == 1) &&
+            ((md == NULL) || (EVP_PKEY_CTX_set_signature_md(ctx, md) == 1))) {
+        res = EVP_PKEY_verify(ctx, sig, sigLen, tbs, tbsLen) == 1;
+    }
+    EVP_PKEY_CTX_free(ctx);
+
+    return res;
+}
+
+/* EVP_PKEY_verify with signature_md=SHA-256 must require tbsLen == 32. */
+int test_rsa_verify_md_len_mismatch(void *data)
+{
+    /* A DigestInfo that names SHA-256 around a 20-byte value. */
+    static const unsigned char shortInfoHdr[] = {
+        0x30, 0x25, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+        0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x14
+    };
+    static const struct {
+        int sig;
+        int useMd;
+        size_t tbsLen;
+        int expected;
+    } rows[] = {
+        { 0, 1,  32, 1 },
+        { 2, 1,  20, 0 },
+        { 0, 1,  31, 0 },
+        { 0, 1,  33, 0 },
+        { 0, 1, 150, 0 },
+        { 1, 1,  32, 0 },
+        { 1, 1, 150, 0 },
+        { 1, 0, 150, 0 },
+        { 1, 0, 200, 1 },
+    };
+    int err;
+    int res;
+    size_t i;
+    EVP_PKEY *pkey;
+    unsigned char msg[] = "wolfProvider";
+    unsigned char buf[200];
+    unsigned char shortInfo[sizeof(shortInfoHdr) + 20];
+    unsigned char sigs[3][256];
+    size_t sigLens[3] = { 256, 256, 256 };
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = (pkey == NULL) || (RAND_bytes(buf, sizeof(buf)) == 0);
+    /* buf starts with the SHA-256 digest that sig covers. */
+    if (err == 0) {
+        err = EVP_Digest(msg, sizeof(msg), buf, NULL, EVP_sha256(), NULL) != 1;
+    }
+    if (err == 0) {
+        err = test_digest_sign(pkey, osslLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sigs[0], &sigLens[0], RSA_PKCS1_PADDING, 0);
+    }
+    /* Signatures 1 and 2 name no digest: all of buf, then shortInfo. */
+    if (err == 0) {
+        err = test_pkey_sign(pkey, osslLibCtx, buf, sizeof(buf), sigs[1],
+            &sigLens[1], RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    if (err == 0) {
+        memcpy(shortInfo, shortInfoHdr, sizeof(shortInfoHdr));
+        memcpy(shortInfo + sizeof(shortInfoHdr), buf, 20);
+        err = test_pkey_sign(pkey, osslLibCtx, shortInfo, sizeof(shortInfo),
+            sigs[2], &sigLens[2], RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    for (i = 0; (err == 0) && (i < sizeof(rows) / sizeof(*rows)); i++) {
+        PRINT_MSG("sig=%d useMd=%d tbsLen=%zu", rows[i].sig, rows[i].useMd,
+            rows[i].tbsLen);
+        res = test_rsa_verify_pkcs1_md(pkey,
+            rows[i].useMd ? EVP_sha256() : NULL, buf, rows[i].tbsLen,
+            sigs[rows[i].sig], sigLens[rows[i].sig]);
+        if (res != rows[i].expected) {
+            PRINT_ERR_MSG("Row %zu gave %d, expected %d", i, res,
+                rows[i].expected);
+            err = 1;
+        }
+        ERR_clear_error();
+    }
+
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA256 */
+
 int test_rsa_verify_short_sig(void *data)
 {
     int err;

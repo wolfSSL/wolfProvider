@@ -1118,14 +1118,24 @@ static int wp_rsa_verify_pkcs1(wp_RsaSigCtx* ctx, const unsigned char* sig,
     int rc = 0;
     unsigned char* encodedDigest = NULL;
     int encodedDigestLen = 0;
+#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
+    enum wc_HashType hashType = ctx->hash.type;
+#else
+    enum wc_HashType hashType = ctx->hashType;
+#endif
 
     WOLFPROV_ENTER(WP_LOG_COMP_RSA, "wp_rsa_verify_pkcs1");
 
     if (!WP_FITS_WORD32(sigLen)) {
         return 0;
     }
+    /* A named digest fixes the input length, as it does when signing. */
+    if ((hashType != WC_HASH_TYPE_NONE) &&
+            (tbsLen != (size_t)wc_HashGetDigestSize(hashType))) {
+        ok = 0;
+    }
 
-    if (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1) {
+    if (ok && (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1)) {
         ok = 0;
     }
     if (ok) {
@@ -1139,20 +1149,14 @@ static int wp_rsa_verify_pkcs1(wp_RsaSigCtx* ctx, const unsigned char* sig,
         }
     }
 
-    if (ok && ((size_t)rc > tbsLen)) {
+    if (ok && (hashType != WC_HASH_TYPE_NONE) && ((size_t)rc > tbsLen)) {
         encodedDigest = (unsigned char*)OPENSSL_malloc(MAX_DER_DIGEST_SZ);
         if (encodedDigest == NULL) {
             ok = 0;
         }
         if (ok) {
             encodedDigestLen = wc_EncodeSignature(encodedDigest, tbs,
-                (word32)tbsLen, wc_HashGetOID(
-#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
-                    ctx->hash.type
-#else
-                    ctx->hashType
-#endif
-                    ));
+                (word32)tbsLen, wc_HashGetOID(hashType));
             if (encodedDigestLen <= 0) {
                 ok = 0;
             }
