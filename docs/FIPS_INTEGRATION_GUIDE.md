@@ -53,6 +53,7 @@ openssl list -providers
 | SHA1 Signing | Blocked for signing (verification and hashing/digests still allowed) |
 | ECDSA Curves | P-256, P-384, P-521 only |
 | PBKDF2 Password | 14 bytes minimum |
+| HMAC Key | 14 bytes (112 bits) minimum, including the HMAC key of KBKDF |
 | DH Groups | FFDHE only (no MODP) |
 
 ### Run Your Tests
@@ -79,6 +80,7 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024  # Should fail
 | P-192 ECDSA | `unsupported` error | Use P-256 or larger |
 | SHA1 signing | Sign fails, verify works | Use SHA-256+ |
 | Short PBKDF2 password | `invalid salt length` | Use 14+ byte passwords |
+| Short HMAC key | MAC init or KBKDF derive fails | Use a key of 14+ bytes |
 | MODP DH groups | Group not available | Use FFDHE groups |
 
 ### Important Limitations
@@ -153,7 +155,8 @@ certificate, so the module version it selects moves with the bundle:
 |-------------------|-----------------------------|
 | 5.6.6 to 5.7.0 | `HAVE_FIPS_VERSION=5` |
 | 5.7.2 to 5.9.1 | `HAVE_FIPS_VERSION=7` |
-| 5.9.2 and newer | `HAVE_FIPS_VERSION=8` |
+| 5.9.2 | `HAVE_FIPS_VERSION=8` |
+| 5.9.4 and newer | `HAVE_FIPS_VERSION=7` |
 
 When you need to pin a specific generation rather than tracking `ready`, use
 the alias that the bundle's own `configure.ac` accepts; these differ per
@@ -171,6 +174,23 @@ The FIPS Ready bundles are published as
 ./scripts/fetch-fips-ready.sh --latest    # newest hosted bundle
 ./scripts/fetch-fips-ready.sh 5.9.2       # download + extract, prints the path
 ```
+
+### Post-Quantum (ML-KEM and ML-DSA)
+
+ML-KEM and ML-DSA are inside the FIPS boundary from FIPS v7 on, which the
+FIPS Ready bundles carry from 5.9.2. They stay opt-in and need OpenSSL 3.6 or
+later:
+
+```bash
+./scripts/build-wolfprovider.sh --fips-bundle=/path/to/fips-bundle --fips-check=ready \
+    --enable-mlkem --enable-mldsa
+```
+
+This covers ML-KEM-512/768/1024, ML-DSA-44/65/87 and the TLS 1.3 hybrid groups
+SecP256r1MLKEM768 and SecP384r1MLKEM1024. X25519MLKEM768 is left out because
+the FIPS module has no Curve25519. SLH-DSA and LMS are not available in FIPS
+builds, so `--enable-pqc`, `--enable-slhdsa` and `--enable-lms` are rejected.
+An older FIPS module stops the build with an error.
 
 ---
 
@@ -288,6 +308,7 @@ Always use `--distclean` when switching between production and testing builds:
 | Symmetric | AES-128/192/256 (ECB, CBC, CTR, GCM, CCM) |
 | Asymmetric | RSA (2048+), ECDSA (P-256, P-384, P-521) |
 | Key Exchange | ECDH (P-256, P-384, P-521), DH (FFDHE-2048+) |
+| Post-Quantum | ML-KEM-512/768/1024, ML-DSA-44/65/87 (opt-in, FIPS v7 or FIPS Ready 5.9.2+) |
 | MACs | HMAC, CMAC, GMAC |
 | KDFs | HKDF, PBKDF2, TLS1.3 KDF, TLS PRF |
 
@@ -320,6 +341,26 @@ the handshake attempts to use a denied algorithm.
 Defining `WP_ALLOW_NON_FIPS` when building wolfProvider explicitly opts out of
 these restrictions, provided the underlying wolfCrypt algorithms are compiled
 in. This override is disabled by default and permits non-FIPS operations.
+It also lets wolfProvider accept HMAC keys shorter than 112 bits.
+
+### FIPS v7
+
+With wolfCrypt FIPS v7, these fail with an error:
+
+| Category | Not available |
+|----------|---------------|
+| RSA | Keys under 2048 bits, SHA-1 signatures (sign and verify), X9.31 and unpadded signatures, PSS salt longer than the hash |
+| Curves | P-192, secp256k1, Brainpool, X25519, X448, SHA-1 signatures, ECDH with the X9.63 KDF |
+| DH and DSA | All, including FFDHE groups |
+| AES | GCM and GMAC IVs under 96 bits, GCM tags under 96 bits, CTS, SIV, key wrap with padding or a custom check value |
+| KDFs | KBKDF, KRB5KDF, PKCS12KDF, X9.63 KDF, PBKDF1, scrypt, HKDF with SHA-1 or SHA-224, TLS 1.0 PRF, TLS 1.2 without extended master secret |
+| PBKDF2 | Salt under 128 bits, fewer than 1,000 iterations, output under 112 bits |
+| Other | MD2, MD4, MD5, RIPEMD-160, BLAKE2, SM3, SM4, DES, 3DES, RC4, ChaCha20, Poly1305, Camellia, KMAC |
+
+Any other operation that is outside the FIPS module boundary, or that wolfCrypt
+does not accept, is not available either. Building with `WP_ALLOW_NON_FIPS` turns
+off wolfProvider's checks, but not wolfCrypt's. For questions about approved
+services, contact [wolfSSL support](mailto:support@wolfssl.com).
 
 ---
 

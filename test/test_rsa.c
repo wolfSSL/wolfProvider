@@ -31,6 +31,12 @@
 
 #ifdef WP_HAVE_RSA
 
+/* FIPS v7 refuses X9.31 and unpadded signatures: test_fips_v7_services. */
+#if !defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS)
+    #define TEST_RSA_X931_NO_PAD_SIG
+#endif
+
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #endif
@@ -606,6 +612,7 @@ static int test_rsa_sign_verify_pad(int padMode, const EVP_MD *md,
     unsigned char *buf = NULL;
     const unsigned char *p = rsa_key_der_2048;
     const char *md_name = NULL;
+    int signRefused = 0;
 
     PRINT_MSG("Load RSA key");
     pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
@@ -675,6 +682,11 @@ static int test_rsa_sign_verify_pad(int padMode, const EVP_MD *md,
 #if defined(WP_HAVE_SHA256) || defined(WP_HAVE_SHA384) || \
     defined(WP_HAVE_SHA512)
     md_name = EVP_MD_name(md);
+#ifdef WC_FIPS_186_5_PLUS
+    /* FIPS 186-5 modules sign only when MGF1 uses the message digest. */
+    signRefused = (padMode == RSA_PKCS1_PSS_PADDING) && (md != NULL) &&
+                  (mgf1Md != NULL) && (EVP_MD_type(md) != EVP_MD_type(mgf1Md));
+#endif
 
     /* OpenSSL doesn't allow RSA signatures with no padding. */
     if ((err == 0) && (padMode != RSA_NO_PADDING)) {
@@ -709,8 +721,11 @@ static int test_rsa_sign_verify_pad(int padMode, const EVP_MD *md,
         rsaSigLen = RSA_size(rsaKey);
         err = test_digest_sign(pkey, wpLibCtx, buf, bufLen, md_name, mgf1Md,
             rsaSig, &rsaSigLen, padMode, saltlen);
+        if (signRefused) {
+            err = err != 1;
+        }
     }
-    if ((err == 0) && (padMode != RSA_NO_PADDING)) {
+    if ((err == 0) && (padMode != RSA_NO_PADDING) && (!signRefused)) {
         PRINT_MSG("Verify with OpenSSL");
         err = test_digest_verify(pkey, osslLibCtx, buf, bufLen, md_name, mgf1Md,
             rsaSig, rsaSigLen, padMode, saltlen);
@@ -812,9 +827,9 @@ int test_rsa_sign_sha1(void *data)
 
     (void)data;
 #if defined(HAVE_FIPS) || defined(HAVE_FIPS_VERSION)
-    /* Signing with wolfProvider should fail, but verifying with wolfProvider should
-     * succeed. In FIPS mode, we can only verify RSA signatures using SHA-1, not
-     * generate them. */
+    /* Signing with wolfProvider should fail in FIPS mode: SHA-1 is not for
+     * generating RSA signatures. Verifying succeeds, except that a FIPS v7 or
+     * later module does not approve SHA-1 for that either. */
     EVP_PKEY *pkey = NULL;
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
     const RSA *rsaKey = NULL;
@@ -849,8 +864,8 @@ int test_rsa_sign_sha1(void *data)
     }
     if (err == 0) {
         PRINT_MSG("Verify with wolfprovider");
-        err = test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), "SHA-1",
-                                NULL, rsaSig, rsaSigLen, 0, 0);
+        err = (test_digest_verify(pkey, wpLibCtx, buf, sizeof(buf), "SHA-1",
+            NULL, rsaSig, rsaSigLen, 0, 0) == 0) != TEST_SHA1_SIG_VERIFIES;
     }
     if (err == 0) {
         PRINT_MSG("Sign with wolfprovider");
@@ -866,6 +881,160 @@ int test_rsa_sign_sha1(void *data)
 
     return err;
 }
+
+#if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+/* Init a verify with an RSA-PSS key that its parameters restrict to md.
+ * Returns 1 when the init works, 0 when it is refused and -1 otherwise. */
+static int test_rsa_pss_key_verify_init(const EVP_MD *md)
+{
+    int res = -1;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, "RSA-PSS", NULL);
+
+    if ((ctx != NULL) && (EVP_PKEY_keygen_init(ctx) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 2048) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_pss_keygen_md(ctx, md) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_pss_keygen_mgf1_md(ctx, md) == 1) &&
+            (EVP_PKEY_keygen(ctx, &pkey) == 1)) {
+        EVP_PKEY_CTX_free(ctx);
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+        if (ctx != NULL) {
+            res = EVP_PKEY_verify_init(ctx) == 1;
+        }
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+
+    return res;
+}
+
+int test_rsa_verify_sha1(void *data)
+{
+    static const struct {
+        const char *name;
+        int padMode;
+        int sha1Md;
+        int sha1Mgf1;
+    } rows[] = {
+        { "PKCS #1 v1.5 with SHA-1", RSA_PKCS1_PADDING, 1, 0 },
+        { "PSS with SHA-1", RSA_PKCS1_PSS_PADDING, 1, 0 },
+        { "PSS with SHA-256 and SHA-1 for MGF1", RSA_PKCS1_PSS_PADDING, 0, 1 },
+    };
+    int err;
+    int res;
+    int expected;
+    int preHashed;
+    size_t i;
+    EVP_PKEY *pkey;
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = pkey == NULL;
+    for (i = 0; (err == 0) && (i < sizeof(rows) / sizeof(*rows)); i++) {
+        expected = TEST_VERIFY_OK;
+        if (!TEST_SHA1_SIG_VERIFIES) {
+            expected = rows[i].sha1Md ? TEST_VERIFY_MD_REFUSED :
+                TEST_VERIFY_MGF1_REFUSED;
+        }
+        for (preHashed = 0; (err == 0) && (preHashed < 2); preHashed++) {
+            PRINT_MSG("%s, %s", rows[i].name,
+                preHashed ? "EVP_PKEY_verify" : "EVP_DigestVerify");
+            res = test_verify_named_md(pkey, rows[i].padMode, EVP_sha256(),
+                NULL, preHashed);
+            if (res != TEST_VERIFY_OK) {
+                PRINT_ERR_MSG("SHA-256 did not verify beside: %s",
+                    rows[i].name);
+                err = 1;
+            }
+            if (err == 0) {
+                res = test_verify_named_md(pkey, rows[i].padMode,
+                    rows[i].sha1Md ? EVP_sha1() : EVP_sha256(),
+                    rows[i].sha1Mgf1 ? EVP_sha1() : NULL, preHashed);
+                if (res != expected) {
+                    PRINT_ERR_MSG("Verify gave %d, expected %d: %s", res,
+                        expected, rows[i].name);
+                    err = 1;
+                }
+            }
+            ERR_clear_error();
+        }
+    }
+    if ((err == 0) && (test_rsa_pss_key_verify_init(EVP_sha256()) != 1)) {
+        PRINT_ERR_MSG("A key restricted to SHA-256 did not init a verify");
+        err = 1;
+    }
+    if (err == 0) {
+        res = test_rsa_pss_key_verify_init(EVP_sha1());
+        if (res != TEST_SHA1_SIG_VERIFIES) {
+            PRINT_ERR_MSG("A key restricted to SHA-1 gave %d at verify init",
+                res);
+            err = 1;
+        }
+        ERR_clear_error();
+    }
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA1 && WP_HAVE_SHA256 */
+
+#ifdef WP_HAVE_SHA256
+/* A refused MGF1 digest must leave the one already set in place. */
+int test_rsa_pss_mgf1_reject_atomic(void *data)
+{
+    int err;
+    char name[64] = "";
+    EVP_PKEY *pkey;
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_MD *md = NULL;
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = pkey == NULL;
+    if (err == 0) {
+        ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+        err = ctx == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_verify_init(ctx) != 1) ||
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) <= 0) ||
+            (EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()) <= 0) ||
+            (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_sha256()) <= 0);
+    }
+    if ((err == 0) && (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_md5()) > 0)) {
+        PRINT_ERR_MSG("MD5 was accepted as the MGF1 digest");
+        err = 1;
+    }
+#if defined(WP_HAVE_SHA1) && !TEST_SHA1_SIG_VERIFIES
+    if ((err == 0) && (EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, EVP_sha1()) > 0)) {
+        PRINT_ERR_MSG("SHA-1 was accepted as the MGF1 digest");
+        err = 1;
+    }
+#endif
+    if (err == 0) {
+        err = EVP_PKEY_CTX_get_rsa_mgf1_md_name(ctx, name, sizeof(name)) <= 0;
+    }
+    if (err == 0) {
+        md = EVP_MD_fetch(wpLibCtx, name, NULL);
+        if ((md == NULL) || (!EVP_MD_is_a(md, "SHA256"))) {
+            PRINT_ERR_MSG("MGF1 digest reads as %s after a refusal", name);
+            err = 1;
+        }
+    }
+    ERR_clear_error();
+
+    EVP_MD_free(md);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA256 */
 
 int test_rsa_sign_verify_pkcs1(void *data)
 {
@@ -948,6 +1117,12 @@ int test_rsa_verify_recover(void *data)
             err = EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) > 0;
             ERR_clear_error();
         }
+#ifndef TEST_RSA_X931_NO_PAD_SIG
+        if (libCtxs[i] == wpLibCtx) {
+            EVP_PKEY_CTX_free(ctx);
+            break;
+        }
+#endif
         /* No padding. */
         if (err == 0) {
             err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
@@ -1346,6 +1521,15 @@ int test_rsa_pss_restrictions(void *data)
  * Sign a message with mdName and verify it back, each side using its own
  * library context so a key decoded by one provider is checked by the other.
  */
+/* OpenSSL before 3.1 signs with the longest salt by default. A FIPS v7 module
+ * refuses a salt longer than the hash. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    #define TEST_OSSL_PSS_DEFAULT_REFUSED 1
+#else
+    #define TEST_OSSL_PSS_DEFAULT_REFUSED 0
+#endif
+
 static int test_rsa_pss_np_sign_verify(EVP_PKEY* signKey, OSSL_LIB_CTX* signCtx,
     EVP_PKEY* verifyKey, OSSL_LIB_CTX* verifyCtx, const char* mdName)
 {
@@ -1552,6 +1736,12 @@ int test_rsa_pss_no_params(void *data)
     int saltLen = 0;
     const char* mds[] = { "SHA256", "SHA384", "SHA512" };
     size_t i;
+#if defined(WOLFSSL_PSS_SALT_LEN_DISCOVER) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    unsigned char msg[] = "Signed with a zero length salt";
+    unsigned char sig[256];
+    size_t sigLen = sizeof(sig);
+#endif
 
     (void)data;
 
@@ -1618,9 +1808,22 @@ int test_rsa_pss_no_params(void *data)
         }
         if (err == 0) {
             err = test_rsa_pss_np_sign_verify(osslKey, osslLibCtx, wpKey,
-                wpLibCtx, mds[i]);
+                wpLibCtx, mds[i]) != TEST_OSSL_PSS_DEFAULT_REFUSED;
         }
     }
+
+#if defined(WOLFSSL_PSS_SALT_LEN_DISCOVER) && \
+    !defined(RSA_PSS_SALTLEN_AUTO_DIGEST_MAX)
+    if (err == 0) {
+        PRINT_MSG("Verify finds the length of a salt shorter than the hash");
+        err = test_digest_sign(osslKey, osslLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sig, &sigLen, RSA_PKCS1_PSS_PADDING, 0);
+    }
+    if (err == 0) {
+        err = test_digest_verify(wpKey, wpLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sig, sigLen, 0, 0);
+    }
+#endif
 
     if (err == 0) {
         PRINT_MSG("Re-encode leaves the AlgorithmIdentifier unchanged");
@@ -1706,6 +1909,104 @@ int test_rsa_sign_verify_x931(void *data)
     return err;
 }
 
+#ifdef WP_HAVE_SHA256
+/* Returns 1 when the signature verified, 0 when it did not and -1 when the
+ * context could not be set up. */
+static int test_rsa_verify_pkcs1_md(EVP_PKEY *pkey, const EVP_MD *md,
+    const unsigned char *tbs, size_t tbsLen, const unsigned char *sig,
+    size_t sigLen)
+{
+    int res = -1;
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL);
+
+    if ((ctx != NULL) && (EVP_PKEY_verify_init(ctx) == 1) &&
+            (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) == 1) &&
+            ((md == NULL) || (EVP_PKEY_CTX_set_signature_md(ctx, md) == 1))) {
+        res = EVP_PKEY_verify(ctx, sig, sigLen, tbs, tbsLen) == 1;
+    }
+    EVP_PKEY_CTX_free(ctx);
+
+    return res;
+}
+
+/* EVP_PKEY_verify with signature_md=SHA-256 must require tbsLen == 32. */
+int test_rsa_verify_md_len_mismatch(void *data)
+{
+    /* A DigestInfo that names SHA-256 around a 20-byte value. */
+    static const unsigned char shortInfoHdr[] = {
+        0x30, 0x25, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+        0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x14
+    };
+    static const struct {
+        int sig;
+        int useMd;
+        size_t tbsLen;
+        int expected;
+    } rows[] = {
+        { 0, 1,  32, 1 },
+        { 2, 1,  20, 0 },
+        { 0, 1,  31, 0 },
+        { 0, 1,  33, 0 },
+        { 0, 1, 150, 0 },
+        { 1, 1,  32, 0 },
+        { 1, 1, 150, 0 },
+        { 1, 0, 150, 0 },
+        { 1, 0, 200, 1 },
+    };
+    int err;
+    int res;
+    size_t i;
+    EVP_PKEY *pkey;
+    unsigned char msg[] = "wolfProvider";
+    unsigned char buf[200];
+    unsigned char shortInfo[sizeof(shortInfoHdr) + 20];
+    unsigned char sigs[3][256];
+    size_t sigLens[3] = { 256, 256, 256 };
+    const unsigned char *p = rsa_key_der_2048;
+
+    (void)data;
+
+    pkey = d2i_PrivateKey(EVP_PKEY_RSA, NULL, &p, sizeof(rsa_key_der_2048));
+    err = (pkey == NULL) || (RAND_bytes(buf, sizeof(buf)) == 0);
+    /* buf starts with the SHA-256 digest that sig covers. */
+    if (err == 0) {
+        err = EVP_Digest(msg, sizeof(msg), buf, NULL, EVP_sha256(), NULL) != 1;
+    }
+    if (err == 0) {
+        err = test_digest_sign(pkey, osslLibCtx, msg, sizeof(msg), "SHA256",
+            NULL, sigs[0], &sigLens[0], RSA_PKCS1_PADDING, 0);
+    }
+    /* Signatures 1 and 2 name no digest: all of buf, then shortInfo. */
+    if (err == 0) {
+        err = test_pkey_sign(pkey, osslLibCtx, buf, sizeof(buf), sigs[1],
+            &sigLens[1], RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    if (err == 0) {
+        memcpy(shortInfo, shortInfoHdr, sizeof(shortInfoHdr));
+        memcpy(shortInfo + sizeof(shortInfoHdr), buf, 20);
+        err = test_pkey_sign(pkey, osslLibCtx, shortInfo, sizeof(shortInfo),
+            sigs[2], &sigLens[2], RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    for (i = 0; (err == 0) && (i < sizeof(rows) / sizeof(*rows)); i++) {
+        PRINT_MSG("sig=%d useMd=%d tbsLen=%zu", rows[i].sig, rows[i].useMd,
+            rows[i].tbsLen);
+        res = test_rsa_verify_pkcs1_md(pkey,
+            rows[i].useMd ? EVP_sha256() : NULL, buf, rows[i].tbsLen,
+            sigs[rows[i].sig], sigLens[rows[i].sig]);
+        if (res != rows[i].expected) {
+            PRINT_ERR_MSG("Row %zu gave %d, expected %d", i, res,
+                rows[i].expected);
+            err = 1;
+        }
+        ERR_clear_error();
+    }
+
+    EVP_PKEY_free(pkey);
+
+    return err;
+}
+#endif /* WP_HAVE_SHA256 */
+
 int test_rsa_verify_short_sig(void *data)
 {
     int err;
@@ -1770,10 +2071,12 @@ int test_rsa_verify_short_sig(void *data)
                 "SHA256", NULL, sig + 1, sigLen - 1, RSA_PKCS1_PADDING,
                 0) != 1;
         }
+#ifdef TEST_RSA_X931_NO_PAD_SIG
         if (err == 0) {
             err = test_pkey_verify(pkey, libCtxs[i], raw, sizeof(raw), sig + 1,
                 sigLen - 1, RSA_NO_PADDING, NULL, NULL);
         }
+#endif
         if (err == 0) {
             EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libCtxs[i], pkey,
                 NULL);
@@ -1783,6 +2086,7 @@ int test_rsa_verify_short_sig(void *data)
                 (EVP_PKEY_verify_recover(ctx, recovered, &len, sig + 1,
                     sigLen - 1) != 1) || (len != sizeof(tbs)) ||
                 (memcmp(recovered, tbs, sizeof(tbs)) != 0);
+#ifdef TEST_RSA_X931_NO_PAD_SIG
             if (err == 0) {
                 len = sizeof(recovered);
                 err = (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) <= 0) ||
@@ -1790,6 +2094,7 @@ int test_rsa_verify_short_sig(void *data)
                         sigLen - 1) != 1) || (len != sizeof(raw)) ||
                     (memcmp(recovered, raw, sizeof(raw)) != 0);
             }
+#endif
             if (err == 0) {
                 len = sizeof(recovered);
                 err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
@@ -1892,6 +2197,13 @@ static int test_rsa_enc_dec(const unsigned char *der, size_t derLen,
     return err;
 }
 
+/* FIPS 186-5 modules refuse 1024-bit keys, for decryption as well. */
+#ifdef WC_FIPS_186_5_PLUS
+    #define TEST_RSA_ENC_DEC_KEY_DER rsa_key_der_2048
+#else
+    #define TEST_RSA_ENC_DEC_KEY_DER rsa_key_der_1024
+#endif
+
 int test_rsa_enc_dec_pkcs1(void *data)
 {
     int err = 0;
@@ -1905,7 +2217,8 @@ int test_rsa_enc_dec_pkcs1(void *data)
     }
     if (err == 0) {
         PRINT_MSG("Check that private decrypt works with valid key size.");
-        err = test_rsa_enc_dec(rsa_key_der_1024, sizeof(rsa_key_der_1024),
+        err = test_rsa_enc_dec(TEST_RSA_ENC_DEC_KEY_DER,
+                               sizeof(TEST_RSA_ENC_DEC_KEY_DER),
                                RSA_PKCS1_PADDING, NULL, NULL);
     }
 
@@ -1939,12 +2252,14 @@ int test_rsa_enc_dec_oaep(void *data)
     (void)data;
 
     /* Use SHA-1 for MD and MGF1 MD. */
-    err = test_rsa_enc_dec(rsa_key_der_1024, sizeof(rsa_key_der_1024),
+    err = test_rsa_enc_dec(TEST_RSA_ENC_DEC_KEY_DER,
+                           sizeof(TEST_RSA_ENC_DEC_KEY_DER),
                            RSA_PKCS1_OAEP_PADDING, EVP_sha1(), EVP_sha1()) == 1;
 #ifdef WP_HAVE_SHA256
     if (err == 0) {
         /* Use SHA-256 for MD and MGF1 MD. */
-        err = test_rsa_enc_dec(rsa_key_der_1024, sizeof(rsa_key_der_1024),
+        err = test_rsa_enc_dec(TEST_RSA_ENC_DEC_KEY_DER,
+                               sizeof(TEST_RSA_ENC_DEC_KEY_DER),
                                RSA_PKCS1_OAEP_PADDING, EVP_sha256(),
                                EVP_sha256()) == 1;
     }
@@ -1952,7 +2267,8 @@ int test_rsa_enc_dec_oaep(void *data)
 #ifdef WP_HAVE_SHA384
     if (err == 0) {
         /* Use SHA-384 for MD and SHA-512 for MGF1 MD. */
-        err = test_rsa_enc_dec(rsa_key_der_1024, sizeof(rsa_key_der_1024),
+        err = test_rsa_enc_dec(TEST_RSA_ENC_DEC_KEY_DER,
+                               sizeof(TEST_RSA_ENC_DEC_KEY_DER),
                                RSA_PKCS1_OAEP_PADDING, EVP_sha384(),
                                EVP_sha512()) == 1;
     }
@@ -2231,15 +2547,43 @@ int test_rsa_pkey_invalid_key_size(void *data) {
 
 #if defined(HAVE_FIPS) || defined(HAVE_FIPS_VERSION)
     if (err == 0) {
-        PRINT_MSG("Check that signing with OpenSSL and verifying with "
-            "wolfProvider using a 1024-bit key works.");
+        PRINT_MSG("Sign with OpenSSL and verify with wolfProvider using a "
+            "1024-bit key.");
         err = test_pkey_sign(pkey, osslLibCtx, buf, sizeof(buf), rsaSig,
             &rsaSigLen, 0, NULL, NULL);
     }
+#ifdef WC_FIPS_186_5_PLUS
+    if (err == 0) {
+        PRINT_MSG("Verify with OpenSSL.");
+        err = test_pkey_verify(pkey, osslLibCtx, buf, sizeof(buf), rsaSig,
+            rsaSigLen, 0, NULL, NULL);
+    }
+#endif
     if (err == 0) {
         err = test_pkey_verify(pkey, wpLibCtx, buf, sizeof(buf), rsaSig,
             rsaSigLen, 0, NULL, NULL);
+    #ifdef WC_FIPS_186_5_PLUS
+        /* Legacy verification is allowed by FIPS 186-4 modules only. */
+        err = err != 1;
+    #endif
     }
+#ifdef WC_FIPS_186_5_PLUS
+    if (err == 0) {
+        PRINT_MSG("Encrypt and decrypt with OpenSSL using a 1024-bit key.");
+        rsaSigLen = RSA_size(rsa);
+        err = test_pkey_enc(pkey, osslLibCtx, buf, sizeof(buf), rsaSig,
+            rsaSigLen, RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    if (err == 0) {
+        err = test_pkey_dec(pkey, osslLibCtx, buf, sizeof(buf), rsaSig,
+            rsaSigLen, RSA_PKCS1_PADDING, NULL, NULL);
+    }
+    if (err == 0) {
+        PRINT_MSG("Check that wolfProvider refuses to decrypt it.");
+        err = test_pkey_dec(pkey, wpLibCtx, buf, sizeof(buf), rsaSig,
+            rsaSigLen, RSA_PKCS1_PADDING, NULL, NULL) != 1;
+    }
+#endif
 #endif /* HAVE_FIPS || HAVE_FIPS_VERSION */
 
     EVP_PKEY_free(pkey);
@@ -3184,13 +3528,11 @@ int test_rsa_encode_epki(void* data)
     }
     if (err == 0) {
         PRINT_MSG("EncryptedPrivateKeyInfo DER: OpenSSL -> wolfProvider");
-        err = test_epki_encode_decode(osslKey, "DER", "provider=default",
-            wpLibCtx);
+        err = test_epki_from_openssl(osslKey, "DER");
     }
     if (err == 0) {
         PRINT_MSG("EncryptedPrivateKeyInfo PEM: OpenSSL -> wolfProvider");
-        err = test_epki_encode_decode(osslKey, "PEM", "provider=default",
-            wpLibCtx);
+        err = test_epki_from_openssl(osslKey, "PEM");
     }
 
     EVP_PKEY_free(osslKey);
@@ -3745,6 +4087,144 @@ int test_rsa_kem(void *data)
     if (err == 0) {
         PRINT_MSG("Test wolfProvider RSA KEM encapsulate/decapsulate");
         err = test_rsa_kem_helper(wpLibCtx);
+    }
+
+    return err;
+}
+
+/* Encapsulate to a public modulus and check ct = secret^e mod n. */
+static int test_rsa_kem_modulus(int bits, int low)
+{
+    int err;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    BN_CTX *bnCtx = NULL;
+    BIGNUM *n = NULL;
+    BIGNUM *e = NULL;
+    BIGNUM *s = NULL;
+    BIGNUM *c = NULL;
+    BIGNUM *r = NULL;
+    unsigned char nBuf[512];
+    unsigned char ct[512];
+    unsigned char secret[512];
+    size_t ctLen;
+    size_t secretLen;
+    int topBit = 0;
+    int i;
+    int nLen = (bits + 7) / 8;
+    unsigned int exp = 65537;
+    OSSL_PARAM keyParams[3];
+    OSSL_PARAM opParams[2];
+
+    opParams[0] = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_OPERATION,
+        (char*)"RSASVE", 0);
+    opParams[1] = OSSL_PARAM_construct_end();
+
+    err = ((bnCtx = BN_CTX_new()) == NULL) || ((n = BN_new()) == NULL) ||
+          ((e = BN_new()) == NULL) || ((s = BN_new()) == NULL) ||
+          ((c = BN_new()) == NULL) || ((r = BN_new()) == NULL);
+    if (err == 0) {
+        err = BN_set_word(e, exp) != 1;
+    }
+    /* Just above 2^(bits - 1): about half the candidates are too large. */
+    if ((err == 0) && low) {
+        err = (BN_set_bit(n, bits - 1) != 1) ||
+              (BN_set_bit(n, bits / 2) != 1) || (BN_set_bit(n, 0) != 1);
+    }
+    /* Just below 2^bits: nearly every candidate fits. */
+    if ((err == 0) && (!low)) {
+        err = (BN_set_bit(n, bits) != 1) || (BN_sub_word(n, 1) != 1) ||
+              (BN_clear_bit(n, bits / 2) != 1);
+    }
+    if (err == 0) {
+        err = BN_bn2nativepad(n, nBuf, nLen) != nLen;
+    }
+    if (err == 0) {
+        keyParams[0] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_RSA_N, nBuf,
+            (size_t)nLen);
+        keyParams[1] = OSSL_PARAM_construct_uint(OSSL_PKEY_PARAM_RSA_E, &exp);
+        keyParams[2] = OSSL_PARAM_construct_end();
+        err = (ctx = EVP_PKEY_CTX_new_from_name(wpLibCtx, "RSA", NULL)) == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_fromdata_init(ctx) != 1) ||
+              (EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_PUBLIC_KEY,
+                  keyParams) != 1);
+    }
+    EVP_PKEY_CTX_free(ctx);
+    ctx = NULL;
+    if (err == 0) {
+        err = (ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, pkey, NULL)) == NULL;
+    }
+    if (err == 0) {
+        err = (EVP_PKEY_encapsulate_init(ctx, NULL) != 1) ||
+              (EVP_PKEY_CTX_set_params(ctx, opParams) != 1);
+    }
+    for (i = 0; (err == 0) && (i < 32); i++) {
+        ctLen = sizeof(ct);
+        secretLen = sizeof(secret);
+        err = EVP_PKEY_encapsulate(ctx, ct, &ctLen, secret, &secretLen) != 1;
+        if (err == 0) {
+            err = (ctLen != (size_t)nLen) || (secretLen != (size_t)nLen);
+        }
+        if (err == 0) {
+            err = (BN_bin2bn(secret, (int)secretLen, s) == NULL) ||
+                  (BN_bin2bn(ct, (int)ctLen, c) == NULL) ||
+                  (BN_mod_exp(r, s, e, n, bnCtx) != 1) ||
+                  (BN_cmp(s, n) >= 0) || (BN_cmp(r, c) != 0);
+        }
+        if ((err == 0) && BN_is_bit_set(s, bits - 1)) {
+            topBit = 1;
+        }
+    }
+    /* Every other secret below a high modulus has the top bit set. */
+    if ((err == 0) && (!low)) {
+        err = !topBit;
+    }
+    if (err != 0) {
+        PRINT_ERR_MSG("RSASVE with a %s %d-bit modulus failed",
+            low ? "low" : "high", bits);
+    }
+
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    BN_free(r);
+    BN_free(c);
+    BN_free(s);
+    BN_free(e);
+    BN_free(n);
+    BN_CTX_free(bnCtx);
+
+    return err;
+}
+
+int test_rsa_kem_modulus_sizes(void *data)
+{
+    static const int bits[] = {
+        2048,
+    /* SP math on its own supports only the standard sizes built in. */
+#ifndef WOLFSSL_SP_MATH
+        2050, 2056, 3072,
+    /* FIPS v7 refuses an odd number of bits. */
+    #if !defined(HAVE_FIPS) || !FIPS_VERSION_GE(7,0)
+        2049, 2111,
+    #endif
+#endif
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(bits)); i++) {
+        if (bits[i] > RSA_MAX_SIZE) {
+            continue;
+        }
+        PRINT_MSG("Test RSASVE encapsulate with a %d-bit modulus", bits[i]);
+        err = test_rsa_kem_modulus(bits[i], 0);
+        if (err == 0) {
+            err = test_rsa_kem_modulus(bits[i], 1);
+        }
     }
 
     return err;
@@ -4567,7 +5047,7 @@ static void* test_rsa_conc_worker(void *arg)
         if (err == 0) {
             err = test_rsa_conc_kem(a->pkey);
         }
-#ifdef WP_HAVE_SHA256
+#if defined(WP_HAVE_SHA256) && defined(TEST_RSA_X931_NO_PAD_SIG)
         if (err == 0) {
             sigLen = sizeof(sig);
             err = test_pkey_sign(a->pkey, wpLibCtx, hash, sizeof(hash), sig,
@@ -4577,12 +5057,13 @@ static void* test_rsa_conc_worker(void *arg)
             err = test_pkey_verify(a->pkey, wpLibCtx, hash, sizeof(hash), sig,
                 sigLen, RSA_X931_PADDING, EVP_sha256(), EVP_sha256());
         }
-#endif /* WP_HAVE_SHA256 */
+#endif
 #ifdef WOLFSSL_RSA_KEY_CHECK
         if (err == 0) {
             err = test_rsa_conc_check(a->pkey);
         }
 #endif /* WOLFSSL_RSA_KEY_CHECK */
+#ifdef TEST_RSA_X931_NO_PAD_SIG
         if (err == 0) {
             sigLen = sizeof(sig);
             err = test_pkey_sign(a->pkey, wpLibCtx, nopad, sizeof(nopad), sig,
@@ -4592,6 +5073,7 @@ static void* test_rsa_conc_worker(void *arg)
             err = test_pkey_verify(a->pkey, wpLibCtx, nopad, sizeof(nopad), sig,
                 sigLen, RSA_NO_PADDING, NULL, NULL);
         }
+#endif
         if (err == 0) {
             err = test_pkey_enc(a->pkey, wpLibCtx, nopad, sizeof(nopad), ct,
                 sizeof(ct), RSA_NO_PADDING, NULL, NULL);

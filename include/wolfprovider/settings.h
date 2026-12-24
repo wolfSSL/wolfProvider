@@ -179,7 +179,10 @@
     #define WP_HAVE_SSHKDF
 #endif
 
-#ifndef NO_DH
+/* FIPS v7 has no DH or X448 service. Not offering them keeps TLS from
+ * choosing a group that would then fail. */
+#if !defined(NO_DH) && (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS))
     #define WP_HAVE_DH
 #endif
 #ifndef NO_RSA
@@ -216,13 +219,16 @@
     #endif
     #define WP_HAVE_ECKEYGEN
 #endif
-#ifdef HAVE_CURVE25519
+/* wolfCrypt FIPS v7 allows X25519 only inside its ML-KEM hybrid. */
+#if defined(HAVE_CURVE25519) && !defined(WC_X25519_HYBRID_ONLY)
      #define WP_HAVE_X25519
 #endif
 #ifdef HAVE_ED25519
      #define WP_HAVE_ED25519
 #endif
-#ifdef HAVE_CURVE448
+#if defined(HAVE_CURVE448) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
      #define WP_HAVE_X448
 #endif
 #ifdef HAVE_ED448
@@ -281,6 +287,12 @@
     #define WP_HAVE_ML_DSA_44
     #define WP_HAVE_ML_DSA_65
     #define WP_HAVE_ML_DSA_87
+#endif
+/* ML-KEM and ML-DSA entered the FIPS boundary, with their CASTs, in v7. */
+#if defined(HAVE_FIPS) && \
+    (defined(WP_HAVE_MLKEM) || defined(WP_HAVE_MLDSA)) && \
+    !(defined(HAVE_FIPS_VERSION_MAJOR) && HAVE_FIPS_VERSION_MAJOR >= 7)
+    #error "ML-KEM and ML-DSA in a FIPS build need a FIPS v7 or FIPS Ready module."
 #endif
 #if defined(WOLFPROV_HAVE_SLHDSA) && defined(WOLFSSL_HAVE_SLHDSA) && \
     defined(WP_SLHDSA_HEADER) && defined(WP_WOLFSSL_PQC_CAPABLE) && \

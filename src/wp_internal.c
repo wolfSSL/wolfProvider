@@ -96,10 +96,78 @@ typedef struct wp_cast_algo_state {
 
 static wp_cast_algo_state castAlgos[WP_CAST_ALGO_COUNT];
 
+/* The flag is read without the mutex, so it needs acquire/release ordering.
+ * Without the builtins every check takes the mutex instead. */
+#if defined(__GNUC__) || defined(__clang__)
+    #define WP_CAST_IS_DONE(algo) \
+        (__atomic_load_n(&castAlgos[algo].init, __ATOMIC_ACQUIRE) != 0)
+    #define WP_CAST_SET_DONE(algo) \
+        __atomic_store_n(&castAlgos[algo].init, 1, __ATOMIC_RELEASE)
+#else
+    #define WP_CAST_IS_DONE(algo)   0
+    #define WP_CAST_SET_DONE(algo)  castAlgos[algo].init = 1
+#endif
+
 static CRYPTO_ONCE castAlgosOnce = CRYPTO_ONCE_STATIC_INIT;
+static int castLoadFailed = 0;
 
 /**
- * Initialize the CAST self-test state of every algorithm.
+ * Check whether a CAST self-test is too slow to run when the provider loads.
+ *
+ * @param [in] cast  wolfCrypt CAST id.
+ * @return  1 when the CAST is left to first use.
+ * @return  0 when the CAST runs at load.
+ */
+static int wp_cast_is_slow(int cast)
+{
+    int slow;
+
+    switch (cast) {
+        case FIPS_CAST_RSA_SIGN_PKCS1v15:
+        case FIPS_CAST_ECC_CDH:
+        case FIPS_CAST_ECC_PRIMITIVE_Z:
+        case FIPS_CAST_DH_PRIMITIVE_Z:
+        case FIPS_CAST_ECDSA:
+#if FIPS_VERSION_GE(7,0) && LIBWOLFSSL_VERSION_HEX >= 0x05009002
+        case FIPS_CAST_ML_KEM:
+        case FIPS_CAST_ML_DSA:
+        case FIPS_CAST_LMS:
+        case FIPS_CAST_XMSS:
+        case FIPS_CAST_SLH_DSA:
+#endif
+            slow = 1;
+            break;
+        default:
+            slow = 0;
+            break;
+    }
+
+    return slow;
+}
+
+/**
+ * Run a CAST self-test unless it has already passed.
+ *
+ * Running it again makes other threads that need it fail until it is done.
+ *
+ * @param [in] cast  wolfCrypt CAST id.
+ * @return  0 on success.
+ * @return  Other value on failure.
+ */
+static int wp_run_cast(int cast)
+{
+    int rc = 0;
+
+    if (wc_GetCastStatus_fips(cast) != FIPS_CAST_STATE_SUCCESS) {
+        rc = wc_RunCast_fips(cast);
+    }
+
+    return rc;
+}
+
+/**
+ * Initialize the CAST self-test state of every algorithm and run the quick
+ * CASTs.
  *
  * Run once, through wp_init_cast_mutexes().
  */
@@ -110,17 +178,64 @@ static void wolfprov_init_cast_mutex(void)
         wc_InitMutex(&castAlgos[i].mutex);
         castAlgos[i].init = 0;
     }
+    /* Some modules fail an operation in one thread while another thread runs
+     * the CAST it needs. The slow CASTs also depend on these. */
+    for (i = 0; i < FIPS_CAST_COUNT; i++) {
+        if (!wp_cast_is_slow(i) && (wp_run_cast(i) != 0)) {
+            WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
+                "FIPS CAST failed when loading the provider");
+            castLoadFailed = 1;
+        }
+    }
 }
 
 /**
- * Initialize the cast mutexes. Runs once.
+ * Initialize the cast mutexes and run the quick CASTs. Runs once.
  * @return  1 on success.
  * @return  0 on failure.
  */
 int wp_init_cast_mutexes(void)
 {
-    return CRYPTO_THREAD_run_once(&castAlgosOnce, wolfprov_init_cast_mutex);
+    return CRYPTO_THREAD_run_once(&castAlgosOnce, wolfprov_init_cast_mutex) &&
+        !castLoadFailed;
 }
+
+#if defined(WP_HAVE_SHAKE_128) || defined(WP_HAVE_SHAKE_256)
+/**
+ * Run the self-test that gates SHAKE by using it once.
+ *
+ * The CAST id behind SHAKE differs between FIPS modules, so it is not named.
+ *
+ * @return  0 on success, negative on failure.
+ */
+static int wp_cast_warm_shake(void)
+{
+    wc_Shake shake;
+    byte buf[1] = { 0 };
+    int rc;
+
+#ifdef WP_HAVE_SHAKE_256
+    rc = wc_InitShake256(&shake, NULL, INVALID_DEVID);
+    if (rc == 0) {
+        rc = wc_Shake256_Update(&shake, buf, sizeof(buf));
+        if (rc == 0) {
+            rc = wc_Shake256_Final(&shake, buf, sizeof(buf));
+        }
+        wc_Shake256_Free(&shake);
+    }
+#else
+    rc = wc_InitShake128(&shake, NULL, INVALID_DEVID);
+    if (rc == 0) {
+        rc = wc_Shake128_Update(&shake, buf, sizeof(buf));
+        if (rc == 0) {
+            rc = wc_Shake128_Final(&shake, buf, sizeof(buf));
+        }
+        wc_Shake128_Free(&shake);
+    }
+#endif
+    return rc;
+}
+#endif
 
 /**
  * Initialize a CAST self-test for a specific algorithm.
@@ -142,7 +257,7 @@ int wp_init_cast(int algo)
         return 0;
     }
 
-    if (castAlgos[algo].init == 0) {
+    if (!WP_CAST_IS_DONE(algo)) {
         if (wp_lock(&castAlgos[algo].mutex) != 1) {
             WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
                 "FIPS CAST initialization failed: unable to acquire lock");
@@ -154,54 +269,75 @@ int wp_init_cast(int algo)
             switch (algo) {
 #ifdef WP_HAVE_AES
                 case WP_CAST_ALGO_AES:
-                    if (wc_RunCast_fips(FIPS_CAST_AES_CBC) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_AES_GCM) != 0) {
+                    if (wp_run_cast(FIPS_CAST_AES_CBC) != 0 ||
+                        wp_run_cast(FIPS_CAST_AES_GCM) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_HMAC
                 case WP_CAST_ALGO_HMAC:
-                    if (wc_RunCast_fips(FIPS_CAST_HMAC_SHA1) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA2_256) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA2_512) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_HMAC_SHA3_256) != 0) {
+                    if (wp_run_cast(FIPS_CAST_HMAC_SHA1) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA2_256) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA2_512) != 0 ||
+                        wp_run_cast(FIPS_CAST_HMAC_SHA3_256) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_RSA
                 case WP_CAST_ALGO_RSA:
-                    if (wc_RunCast_fips(FIPS_CAST_RSA_SIGN_PKCS1v15) != 0) {
+                    if (wp_run_cast(FIPS_CAST_RSA_SIGN_PKCS1v15) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_ECDSA
                 case WP_CAST_ALGO_ECDSA:
-                    if (wc_RunCast_fips(FIPS_CAST_ECDSA) != 0) {
+                    if (wp_run_cast(FIPS_CAST_ECDSA) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_ECDH
                 case WP_CAST_ALGO_ECDH:
-                    if (wc_RunCast_fips(FIPS_CAST_ECC_CDH) != 0 ||
-                        wc_RunCast_fips(FIPS_CAST_ECC_PRIMITIVE_Z) != 0) {
+                    if (wp_run_cast(FIPS_CAST_ECC_CDH) != 0 ||
+                        wp_run_cast(FIPS_CAST_ECC_PRIMITIVE_Z) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_DH
                 case WP_CAST_ALGO_DH:
-                    if (wc_RunCast_fips(FIPS_CAST_DH_PRIMITIVE_Z) != 0) {
+                    if (wp_run_cast(FIPS_CAST_DH_PRIMITIVE_Z) != 0) {
                         ok = 0;
                     }
                     break;
 #endif
 #ifdef WP_HAVE_RANDOM
                 case WP_CAST_ALGO_DRBG:
-                    if (wc_RunCast_fips(FIPS_CAST_DRBG) != 0) {
+                    if (wp_run_cast(FIPS_CAST_DRBG) != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
+#ifdef WP_HAVE_MLKEM
+                case WP_CAST_ALGO_MLKEM:
+                    if (wc_RunCast_fips(FIPS_CAST_ML_KEM) != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
+#ifdef WP_HAVE_MLDSA
+                case WP_CAST_ALGO_MLDSA:
+                    if (wc_RunCast_fips(FIPS_CAST_ML_DSA) != 0) {
+                        ok = 0;
+                    }
+                    break;
+#endif
+#if defined(WP_HAVE_SHAKE_128) || defined(WP_HAVE_SHAKE_256)
+                case WP_CAST_ALGO_SHAKE:
+                    if (wp_cast_warm_shake() != 0) {
                         ok = 0;
                     }
                     break;
@@ -212,7 +348,7 @@ int wp_init_cast(int algo)
             }
 
             if (ok) {
-                castAlgos[algo].init = 1;
+                WP_CAST_SET_DONE(algo);
             }
         }
         if (wp_unlock(&castAlgos[algo].mutex) != 1) {
@@ -497,6 +633,27 @@ int wp_unlock(wolfSSL_Mutex* mutex)
 
 
 /**
+ * Get the length of the HMAC key to give wolfSSL.
+ *
+ * A FIPS module refuses a key under 112 bits. Only a WP_ALLOW_NON_FIPS build
+ * lets one through, zero padded to that length: the MAC is the same. The
+ * caller stores the key in a zero filled buffer of the returned length.
+ *
+ * @param [in] keyLen  Length of key data in bytes.
+ * @return  Length of the key to give wolfSSL in bytes.
+ */
+size_t wp_hmac_wc_key_len(size_t keyLen)
+{
+#if defined(HAVE_FIPS) && defined(WP_ALLOW_NON_FIPS) && defined(WP_HAVE_HMAC)
+    if (keyLen < HMAC_FIPS_MIN_KEY) {
+        keyLen = HMAC_FIPS_MIN_KEY;
+    }
+#endif
+
+    return keyLen;
+}
+
+/**
  * Duplicate a configured octet buffer.
  *
  * OPENSSL_memdup() returns NULL for a zero length, so a 1-byte buffer is
@@ -638,6 +795,39 @@ enum wc_HashType wp_nid_to_wc_hash_type(int nid)
     }
 
     return hashType;
+}
+
+/**
+ * Check whether a FIPS build allows a digest in a signature operation.
+ *
+ * SHA-1 is refused for signing. FIPS v7 and later do not approve it for
+ * verifying either, and the module cannot tell which hash made a digest.
+ *
+ * @param [in] hashType  wolfCrypt hash type of the digest.
+ * @param [in] op        Signature operation being performed.
+ * @return  1 when the digest is allowed.
+ * @return  0 when the digest is refused.
+ */
+int wp_fips_sig_md_ok(enum wc_HashType hashType, int op)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    (void)op;
+    if (hashType == WC_HASH_TYPE_SHA) {
+        ok = 0;
+    }
+#elif defined(HAVE_FIPS)
+    if ((hashType == WC_HASH_TYPE_SHA) && (op == EVP_PKEY_OP_SIGN)) {
+        ok = 0;
+    }
+#else
+    (void)hashType;
+    (void)op;
+#endif
+
+    return ok;
 }
 
 #ifdef WP_HAVE_RSA
@@ -917,6 +1107,31 @@ static const wp_cipher wp_cipher_names[] = {
 #define WP_CIPHER_NAMES_LEN    \
     (sizeof(wp_cipher_names) / sizeof(*wp_cipher_names))
 #endif
+
+/**
+ * Check whether a service that the FIPS v7 module does not have may be used.
+ *
+ * wolfCrypt cannot refuse these: they are built from approved primitives.
+ *
+ * @param [in] name  Name of the service for the error message.
+ * @return  1 when the service may be used.
+ * @return  0 when the service is refused.
+ */
+int wp_fips_service_ok(const char* name)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    ERR_raise_data(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED,
+        "%s is not a FIPS v7 module service", name);
+    ok = 0;
+#else
+    (void)name;
+#endif
+
+    return ok;
+}
 
 /**
  * Get the cipher based on the parameters in the array.
@@ -1228,10 +1443,62 @@ int wp_encrypt_key_pkcs8(WOLFPROV_CTX* provCtx, int cipher,
 #endif
 }
 
+/**
+ * Check whether a FIPS build allows a PBKDF2 iteration count.
+ *
+ * A FIPS v7 or later module leaves the floor of 1,000 to its caller.
+ *
+ * @param [in] iterations  Iteration count.
+ * @return  1 when the count is allowed.
+ * @return  0 when the count is refused.
+ */
+int wp_fips_pbkdf2_iter_ok(uint64_t iterations)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (iterations < WP_FIPS_PBKDF2_MIN_ITERATIONS) {
+        ok = 0;
+    }
+#else
+    (void)iterations;
+#endif
+
+    return ok;
+}
+
+/**
+ * Check whether a FIPS build allows the PBKDF2 salt length of an encrypted key.
+ *
+ * wolfCrypt decrypts a key whose salt a FIPS v7 or later module reports as too
+ * short, so no error reaches wolfProvider.
+ *
+ * @param [in] saltLen  Salt length in bytes.
+ * @return  1 when the length is allowed.
+ * @return  0 when the length is refused.
+ */
+int wp_fips_pbkdf2_salt_ok(size_t saltLen)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    if (saltLen < WP_FIPS_PBKDF2_MIN_SALT_LEN) {
+        ok = 0;
+    }
+#else
+    (void)saltLen;
+#endif
+
+    return ok;
+}
+
 #ifdef WP_FIPS_DENY_LEGACY
 /**
  * Check encryption metadata before wolfCrypt can decrypt a key directly.
- * Allow PBES2/PBKDF2 with AES-CBC and a SHA-based PRF.
+ * Allow PBES2/PBKDF2 with AES-CBC and a SHA-based PRF. A FIPS v7 or later
+ * build also needs a salt of 128 bits and 1,000 iterations.
  *
  * @param [in] data  DER-encoded EncryptedPrivateKeyInfo.
  * @param [in] len   Length of the DER encoding in bytes.
@@ -1244,6 +1511,9 @@ int wp_check_fips_pkcs8(const unsigned char* data, word32 len)
     X509_SIG* epki = NULL;
     PBE2PARAM* pbe = NULL;
     PBKDF2PARAM* kdf = NULL;
+    uint64_t iterations = 0;
+    size_t saltLen = 0;
+    int reason = PROV_R_NOT_SUPPORTED;
     int nid, ok = 0;
 
     WOLFPROV_ENTER(WP_LOG_COMP_PROVIDER, "wp_check_fips_pkcs8");
@@ -1278,13 +1548,35 @@ int wp_check_fips_pkcs8(const unsigned char* data, word32 len)
             (nid == NID_hmacWithSHA512) || (nid == NID_hmacWithSHA512_224) ||
             (nid == NID_hmacWithSHA512_256);
     }
+    if (ok) {
+        if ((kdf->salt != NULL) && (kdf->salt->type == V_ASN1_OCTET_STRING)) {
+            saltLen = (size_t)ASN1_STRING_length(kdf->salt->value.octet_string);
+        }
+        if ((kdf->iter == NULL) ||
+                (ASN1_INTEGER_get_uint64(&iterations, kdf->iter) != 1)) {
+            iterations = 0;
+        }
+        if (!wp_fips_pbkdf2_salt_ok(saltLen)) {
+            reason = PROV_R_INVALID_SALT_LENGTH;
+            ok = 0;
+        }
+        else if (!wp_fips_pbkdf2_iter_ok(iterations)) {
+            reason = PROV_R_INVALID_ITERATION_COUNT;
+            ok = 0;
+        }
+    }
     PBKDF2PARAM_free(kdf);
     PBE2PARAM_free(pbe);
     X509_SIG_free(epki);
-    if (!ok) {
-        ERR_raise_data(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED,
+    if ((!ok) && (reason == PROV_R_NOT_SUPPORTED)) {
+        ERR_raise_data(ERR_LIB_PROV, reason,
             "Encrypted keys require PBES2/PBKDF2 with AES-CBC and a SHA PRF "
             "in FIPS mode");
+    }
+    else if (!ok) {
+        ERR_raise_data(ERR_LIB_PROV, reason,
+            "Encrypted keys require a PBKDF2 salt of 128 bits and 1000 "
+            "iterations with this FIPS module");
     }
     WOLFPROV_LEAVE(WP_LOG_COMP_PROVIDER,
         __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);

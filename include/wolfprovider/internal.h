@@ -57,6 +57,10 @@
 /** True when a length fits in a wolfCrypt word32; guards 32-bit truncation. */
 #define WP_FITS_WORD32(len)    ((uint64_t)(len) <= (uint64_t)UINT32_MAX)
 
+/* SP 800-132 floors for the PBKDF2 iteration count and salt length. */
+#define WP_FIPS_PBKDF2_MIN_ITERATIONS   1000
+#define WP_FIPS_PBKDF2_MIN_SALT_LEN     16
+
 /** Maximum supported digest name size. */
 #define WP_MAX_MD_NAME_SIZE     15
 /** Maximum supported cipher name size. */
@@ -209,7 +213,10 @@ void wp_provctx_unlock_rng(WOLFPROV_CTX* provCtx);
 #define WP_CAST_ALGO_ECDSA  4
 #define WP_CAST_ALGO_ECDH   5
 #define WP_CAST_ALGO_DH     6
-#define WP_CAST_ALGO_COUNT  7
+#define WP_CAST_ALGO_MLKEM  7
+#define WP_CAST_ALGO_MLDSA  8
+#define WP_CAST_ALGO_SHAKE  9
+#define WP_CAST_ALGO_COUNT  10
 
 int wp_init_cast_mutexes(void);
 
@@ -247,11 +254,13 @@ int wp_init_cast(int algo);
 int wolfssl_prov_get_capabilities(void *provctx, const char *capability,
     OSSL_CALLBACK *cb, void *arg);
 
+size_t wp_hmac_wc_key_len(size_t keyLen);
 unsigned char* wp_octet_dup(const unsigned char* data, size_t len);
 int wp_name_to_nid(OSSL_LIB_CTX* libCtx, const char* name, const char* propQ);
 enum wc_HashType wp_name_to_wc_hash_type(OSSL_LIB_CTX* libCtx, const char* name,
     const char* propQ);
 enum wc_HashType wp_nid_to_wc_hash_type(int nid);
+int wp_fips_sig_md_ok(enum wc_HashType hashType, int op);
 int wp_name_to_wc_mgf(OSSL_LIB_CTX* libCtx, const char* name,
     const char* propQ);
 int wp_mgf1_from_hash(int nid);
@@ -261,6 +270,7 @@ int wp_hash_copy(wc_HashAlg* src, wc_HashAlg* dst);
 int wp_hash_copy(wc_HashAlg* src, wc_HashAlg* dst, enum wc_HashType hashType);
 #endif
 
+int wp_fips_service_ok(const char* name);
 int wp_cipher_from_params(const OSSL_PARAM params[], int* cipher,
     const char** cipherName);
 
@@ -272,6 +282,8 @@ int wp_encrypt_key_pkcs8(WOLFPROV_CTX* provCtx, int cipher,
     OSSL_PASSPHRASE_CALLBACK* pwCb, void* pwCbArg);
 int wp_decrypt_key_pkcs8(unsigned char* data, word32* len,
     OSSL_PASSPHRASE_CALLBACK* pwCb, void* pwCbArg);
+int wp_fips_pbkdf2_iter_ok(uint64_t iterations);
+int wp_fips_pbkdf2_salt_ok(size_t saltLen);
 #ifdef WP_FIPS_DENY_LEGACY
 int wp_check_fips_pkcs8(const unsigned char* data, word32 len);
 #endif

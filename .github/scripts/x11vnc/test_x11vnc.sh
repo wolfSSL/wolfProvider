@@ -105,15 +105,30 @@ sleep 2
 # The anonymous DH used by -ssl defaults to a fixed 1024-bit group, which
 # FIPS rejects, so supply the RFC 7919 ffdhe2048 group instead
 DH_PARAMS="$SCRIPTS_DIR/ffdhe2048.pem"
+SERVER_ARGS="-ssl TMP -dhparams $DH_PARAMS"
+VIEWER_ARGS="-GnuTLSPriority=LEGACY"
+
+# FIPS v7 has no DH, so use the certificate modes there, which can use ECDHE
+if ! env -u WOLFPROV_FORCE_FAIL openssl genpkey -algorithm DH \
+    -pkeyopt group:ffdhe2048 -out /dev/null >> "$LOG_FILE" 2>&1
+then
+    echo "No DH, using a server certificate" >> "$LOG_FILE"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=localhost" \
+        -addext "subjectAltName=DNS:localhost" -keyout x509.key -out x509.crt \
+        >> "$LOG_FILE" 2>&1
+    cat x509.key x509.crt > x509.pem
+    SERVER_ARGS="-ssl x509.pem -vencrypt nodh:only"
+    VIEWER_ARGS="-X509CA=x509.crt"
+fi
 
 
 # Testing with SSL will use the TLSNone security type
 echo -e "\n\nTesting -ssl handshake, authentication, initialization...\n" >> "$LOG_FILE"
 
-PORT=`x11vnc -ssl TMP -dhparams "$DH_PARAMS" -display :0 -localhost -bg -o server.log`
+PORT=`x11vnc $SERVER_ARGS -display :0 -localhost -bg -o server.log`
 PORT=`echo "$PORT" | grep -m 1 "PORT=" | sed -e 's/PORT=//'`
 
-timeout 15 vncviewer -GnuTLSPriority=LEGACY -DesktopSize=0 -display :0 -log *:stderr:100 localhost::$PORT 2> client.log
+timeout 15 vncviewer $VIEWER_ARGS -DesktopSize=0 -display :0 -log *:stderr:100 localhost::$PORT 2> client.log
 
 if grep -Eq "SSL: handshake with helper process[[0-9]+] succeeded" server.log \
     && grep -q "CConnection: Authentication success" client.log \
@@ -133,10 +148,10 @@ echo -e "\n\nTesting -ssl with a password...\n" >> "$LOG_FILE"
 
 x11vnc -storepasswd wolfprov passwd 2>> "$LOG_FILE"
 
-PORT=`x11vnc -ssl TMP -dhparams "$DH_PARAMS" -display :0 -localhost -bg -o server.log -rfbauth passwd`
+PORT=`x11vnc $SERVER_ARGS -display :0 -localhost -bg -o server.log -rfbauth passwd`
 PORT=`echo "$PORT" | grep -m 1 "PORT=" | sed -e 's/PORT=//'`
 
-timeout 15 vncviewer -GnuTLSPriority=LEGACY -DesktopSize=0 -display :0 -passwd passwd -log *:stderr:100 localhost::$PORT 2> client.log
+timeout 15 vncviewer $VIEWER_ARGS -DesktopSize=0 -display :0 -passwd passwd -log *:stderr:100 localhost::$PORT 2> client.log
 
 if grep -Eq "SSL: handshake with helper process[[0-9]+] succeeded" server.log \
     && grep -q "CConnection: Authentication success" client.log \

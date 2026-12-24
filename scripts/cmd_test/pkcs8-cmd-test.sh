@@ -61,18 +61,6 @@ else
 fi
 test_pkey_cipher "rsa" "$OPENSSL_BIN genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048"
 
-# wolfSSL 5.9.4+ leaves DH out of FIPS v7+ builds by default (outside boundary),
-# so skip only on a successful listing from a loaded FIPS provider without DH.
-dh_unavailable() {
-    local managers
-
-    [ "${WOLFSSL_ISFIPS:-0}" = "1" ] || return 1
-    managers=$($OPENSSL_BIN list -key-managers -provider libwolfprov \
-        2>/dev/null) || return 1
-    printf '%s\n' "$managers" | grep -q "rsaEncryption" || return 1
-    ! printf '%s\n' "$managers" | grep -q "dhKeyAgreement"
-}
-
 # DH requires a generated parameter file before the private key can be made.
 use_wolf_provider
 if dh_unavailable; then
@@ -98,13 +86,14 @@ for algorithm in ML-DSA-44 ML-DSA-65 ML-DSA-87; do
     fi
 done
 
+# genpkey can only write a key the provider has an encoder for.
 for algorithm in ML-KEM-512 ML-KEM-768 ML-KEM-1024; do
-    if $OPENSSL_BIN list -kem-algorithms -provider libwolfprov 2>/dev/null |
+    if $OPENSSL_BIN list -encoders -provider libwolfprov 2>/dev/null |
             grep -q "${algorithm}"; then
         test_pkey_cipher "${algorithm}" \
             "$OPENSSL_BIN genpkey -algorithm ${algorithm}"
     else
-        echo "[SKIP] ${algorithm} is unavailable in this OpenSSL/provider build"
+        echo "[SKIP] ${algorithm} has no key encoder in this OpenSSL/provider build"
     fi
 done
 

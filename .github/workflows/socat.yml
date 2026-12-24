@@ -105,7 +105,8 @@ jobs:
       - name: Checkout OSP
         uses: actions/checkout@v4
         with:
-          repository: wolfssl/osp
+          repository: aidangarske/osp
+          ref: wolfprov-fips-v7-patches
           path: osp
           fetch-depth: 1
 

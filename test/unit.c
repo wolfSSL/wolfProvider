@@ -41,6 +41,30 @@ const char *wpUnitProviderDir = ".libs";
 const char *wpUnitProviderName = NULL;
 #endif
 
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+void test_gate_wait(TEST_GATE* gate)
+{
+    pthread_mutex_lock(&gate->lock);
+    gate->waiting++;
+    pthread_cond_broadcast(&gate->cond);
+    while (!gate->open) {
+        pthread_cond_wait(&gate->cond, &gate->lock);
+    }
+    pthread_mutex_unlock(&gate->lock);
+}
+
+void test_gate_open(TEST_GATE* gate, int count)
+{
+    pthread_mutex_lock(&gate->lock);
+    while (gate->waiting < count) {
+        pthread_cond_wait(&gate->cond, &gate->lock);
+    }
+    gate->open = 1;
+    pthread_cond_broadcast(&gate->cond);
+    pthread_mutex_unlock(&gate->lock);
+}
+#endif
+
 #ifdef WOLFPROV_DEBUG
 void print_buffer(const char *desc, const unsigned char *buffer, size_t len)
 {
@@ -185,9 +209,23 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_fips_legacy_algorithms, NULL),
     TEST_DECL(test_fips_legacy_kdfs, NULL),
     TEST_DECL(test_fips_legacy_key_decrypt, NULL),
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    TEST_DECL(test_fips_v7_services, NULL),
+#endif
 #endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
+#ifdef WC_HAVE_FIPS_INDICATOR
+    TEST_DECL(test_fips_v7_rejections, NULL),
+#endif
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    #ifdef WP_HAVE_PBE
+    TEST_DECL(test_fips_v7_pbkdf2_iterations, NULL),
+    #endif
+    #if defined(WP_HAVE_RSA) && defined(WP_HAVE_PKCS8_ENC)
+    TEST_DECL(test_fips_v7_key_import_pbkdf2, NULL),
+    #endif
+#endif
 #ifdef WP_HAVE_SHA1
     TEST_DECL(test_sha, NULL),
 #endif
@@ -234,6 +272,7 @@ TEST_CASE test_case[] = {
 #ifdef WP_HAVE_HMAC
     TEST_DECL(test_hmac_create, NULL),
     TEST_DECL(test_hmac_key_no_digest, NULL),
+    TEST_DECL(test_hmac_short_key, NULL),
     TEST_DECL(test_hmac_multi_update, NULL),
     TEST_DECL(test_hmac_reinit, NULL),
     TEST_DECL(test_hmac_dup, NULL),
@@ -265,10 +304,15 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_hkdf, NULL),
     TEST_DECL(test_hkdf_dup, NULL),
 #endif
-#ifdef WP_HAVE_KBKDF
+#if defined(WP_HAVE_KBKDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_kbkdf, NULL),
+    TEST_DECL(test_kbkdf_hmac_key_len, NULL),
 #endif
-#ifdef WP_HAVE_KRB5KDF
+#if defined(WP_HAVE_KRB5KDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_krb5kdf, NULL),
 #endif
 #ifdef WP_HAVE_SSHKDF
@@ -316,7 +360,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_cfb_reinit, NULL),
     TEST_DECL(test_aes_cfb_large_update, NULL),
 #endif
-#ifdef WP_HAVE_AESCTS
+#if defined(WP_HAVE_AESCTS) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_aes128_cts, NULL),
     TEST_DECL(test_aes256_cts, NULL),
     TEST_DECL(test_aes_cts_modes, NULL),
@@ -331,7 +377,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes_xts_params, NULL),
 #endif
 #ifdef HAVE_AES_KEYWRAP
+    TEST_DECL(test_aes_wrap_custom_icv, NULL),
     TEST_DECL(test_aes_wrap_size_query, NULL),
+    TEST_DECL(test_aes_wrap_roundtrip, NULL),
 #endif
     TEST_DECL(test_cipher_null_zero, NULL),
 #ifdef WP_HAVE_AESGCM
@@ -419,12 +467,24 @@ TEST_CASE test_case[] = {
 #endif /* WP_HAVE_DH */
 #ifdef WP_HAVE_RSA
     TEST_DECL(test_rsa_sign_sha1, NULL),
+    #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+    TEST_DECL(test_rsa_verify_sha1, NULL),
+    #endif
+    #ifdef WP_HAVE_SHA256
+    TEST_DECL(test_rsa_pss_mgf1_reject_atomic, NULL),
+    #endif
     TEST_DECL(test_rsa_sign_verify_pkcs1, NULL),
     TEST_DECL(test_rsa_sign_verify_recover_pkcs1, NULL),
     TEST_DECL(test_rsa_verify_recover, NULL),
     TEST_DECL(test_rsa_sign_verify_pss, NULL),
+#if !defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS)
     TEST_DECL(test_rsa_sign_verify_x931, NULL),
+#endif
     TEST_DECL(test_rsa_verify_short_sig, NULL),
+    #ifdef WP_HAVE_SHA256
+    TEST_DECL(test_rsa_verify_md_len_mismatch, NULL),
+    #endif
     TEST_DECL(test_rsa_enc_dec_pkcs1, NULL),
     TEST_DECL(test_rsa_enc_dec_oaep, NULL),
     TEST_DECL(test_rsa_enc_dec_nopad, NULL),
@@ -458,6 +518,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_rsa_kem_prefix_match, NULL),
     TEST_DECL(test_rsa_pss_mgf1_get_params, NULL),
     TEST_DECL(test_rsa_kem, NULL),
+    TEST_DECL(test_rsa_kem_modulus_sizes, NULL),
     TEST_DECL(test_rsa_key_integrity, NULL),
     TEST_DECL(test_rsa_concurrent_ops, NULL),
     TEST_DECL(test_rsa_encoder_import_object, NULL),
@@ -511,12 +572,15 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdh_invalid_curve_peer, NULL),
         #endif
         TEST_DECL(test_ecdh_p256, NULL),
-        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256)
+        /* A FIPS v7 module refuses the X9.63 KDF: test_fips_v7_rejections. */
+        #if defined(HAVE_X963_KDF) && defined(WP_HAVE_SHA256) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_x963_kdf, NULL),
         #endif
         #if defined(HAVE_X963_KDF) && defined(HAVE_AES_KEYWRAP) && \
             defined(WP_HAVE_AESCBC) && defined(WP_HAVE_SHA1) && \
-            !defined(OPENSSL_NO_CMS)
+            !defined(OPENSSL_NO_CMS) && \
+            !defined(WC_HAVE_FIPS_INDICATOR)
         TEST_DECL(test_ecdh_cms_kari, NULL),
         #endif
     #endif
@@ -525,6 +589,9 @@ TEST_CASE test_case[] = {
         TEST_DECL(test_ecdsa_p256, NULL),
         TEST_DECL(test_ecdsa_verify_undersized_hash, NULL),
         TEST_DECL(test_ecdsa_verify_md_len_mismatch, NULL),
+        #if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+        TEST_DECL(test_ecdsa_verify_sha1, NULL),
+        #endif
         TEST_DECL(test_ecdsa_setup_md_reject_atomic, NULL),
     #endif
     TEST_DECL(test_ec_decode, NULL),
@@ -622,6 +689,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_ecx_sign_verify_raw_pub, NULL),
     TEST_DECL(test_ecx_misc, NULL),
     TEST_DECL(test_ecx_null_init, NULL),
+    TEST_DECL(test_ecx_instance_params, NULL),
 #ifdef WP_HAVE_X25519
     TEST_DECL(test_ecx_x25519_raw_priv_roundtrip, NULL),
     TEST_DECL(test_ecx_x25519_get_params_stale_ret, NULL),
@@ -630,6 +698,7 @@ TEST_CASE test_case[] = {
 #endif
     TEST_DECL(test_ecx_dup, NULL),
     TEST_DECL(test_ecx_shared_key_first_use, NULL),
+    TEST_DECL(test_ecx_verify_priv_only, NULL),
 #endif
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_X448)
     TEST_DECL(test_ecx_x_security_bits, NULL),
@@ -685,6 +754,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mlx_dup, NULL),
     TEST_DECL(test_mlx_match, NULL),
     TEST_DECL(test_mlkem_concurrent_ops, NULL),
+    TEST_DECL(test_mlkem_concurrent_first_use, NULL),
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -712,6 +782,7 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_mldsa_encoder_import_object, NULL),
     TEST_DECL(test_mldsa_cross_provider_raw, NULL),
     TEST_DECL(test_mldsa_concurrent_ops, NULL),
+    TEST_DECL(test_mldsa_concurrent_first_use, NULL),
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

@@ -705,8 +705,10 @@ static const OSSL_ALGORITHM wolfprov_keymgmt[] = {
       wp_mlkem768_keymgmt_functions, "" },
     { WP_NAMES_ML_KEM_1024, WOLFPROV_PROPERTIES,
       wp_mlkem1024_keymgmt_functions, "" },
+#ifdef WP_HAVE_X25519
     { WP_NAMES_X25519MLKEM768, WOLFPROV_PROPERTIES,
       wp_mlx_x25519_keymgmt_functions, "" },
+#endif
     { WP_NAMES_SECP256R1MLKEM768, WOLFPROV_PROPERTIES,
       wp_mlx_p256_keymgmt_functions, "" },
     { WP_NAMES_SECP384R1MLKEM1024, WOLFPROV_PROPERTIES,
@@ -919,8 +921,10 @@ static const OSSL_ALGORITHM wolfprov_asym_kem[] = {
       wp_mlkem_asym_kem_functions, "" },
     { WP_NAMES_ML_KEM_1024, WOLFPROV_PROPERTIES,
       wp_mlkem_asym_kem_functions, "" },
+#ifdef WP_HAVE_X25519
     { WP_NAMES_X25519MLKEM768, WOLFPROV_PROPERTIES,
       wp_mlx_asym_kem_functions, "" },
+#endif
     { WP_NAMES_SECP256R1MLKEM768, WOLFPROV_PROPERTIES,
       wp_mlx_asym_kem_functions, "" },
     { WP_NAMES_SECP384R1MLKEM1024, WOLFPROV_PROPERTIES,
@@ -1921,11 +1925,11 @@ static int wolfssl_provider_init_ex(const OSSL_CORE_HANDLE* handle,
         wc_SetSeed_Cb(wc_GenerateSeed);
 #endif
 #if defined(HAVE_FIPS) && !defined(WP_SINGLE_THREADED)
-        /* FIPS CAST tests are run lazily per-algorithm via wp_init_cast();
-         * their mutexes must exist before the first one runs. */
+        /* The quick FIPS CASTs run here. The slow ones run lazily through
+         * wp_init_cast(), which needs its mutexes first. */
         if (!wp_init_cast_mutexes()) {
             WOLFPROV_ERROR_MSG(WP_LOG_COMP_PROVIDER,
-                "Failed to initialize FIPS CAST mutexes");
+                "Failed to initialize FIPS CASTs");
             ok = 0;
         }
 #endif

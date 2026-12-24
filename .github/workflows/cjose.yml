@@ -99,6 +99,22 @@ jobs:
           path: cjose
           fetch-depth: 1
 
+      - name: Checkout OSP
+        if: matrix.fips_ref == 'FIPS'
+        uses: actions/checkout@v4
+        with:
+          repository: aidangarske/osp
+          ref: wolfprov-fips-v7-patches
+          path: osp
+          fetch-depth: 1
+
+      - name: Apply cjose patch for wolfProvider FIPS
+        if: matrix.fips_ref == 'FIPS'
+        working-directory: cjose
+        run: |
+          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp cjose ${{ matrix.cjose_ref }} ${{ matrix.wolfssl_ref }} --fips)
+          patch -p1 < "$PATCH"
+
       - name: Build cjose
         working-directory: cjose
         run: |

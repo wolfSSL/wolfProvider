@@ -31,6 +31,17 @@
 
 #if defined(WP_HAVE_ED25519) || defined(WP_HAVE_ED448)
 
+/* OpenSSL 3.2 added these names. */
+#ifndef OSSL_SIGNATURE_PARAM_INSTANCE
+    #define OSSL_SIGNATURE_PARAM_INSTANCE "instance"
+#endif
+#ifndef OSSL_SIGNATURE_PARAM_CONTEXT_STRING
+    #define OSSL_SIGNATURE_PARAM_CONTEXT_STRING "context-string"
+#endif
+
+/** Buffer size for an EdDSA instance name. */
+#define WP_ECX_MAX_INSTANCE_SIZE    16
+
 /**
  * ECX signature context.
  *
@@ -167,12 +178,51 @@ static wp_EcxSigCtx* wp_ecx_dupctx(wp_EcxSigCtx* srcCtx)
 }
 
 /**
+ * Check that the parameters ask for pure EdDSA without a context string.
+ *
+ * The other instances sign different data and are not implemented.
+ *
+ * @param [in] params  Parameters to check. May be NULL.
+ * @return  1 when pure EdDSA is asked for.
+ * @return  0 otherwise.
+ */
+static int wp_ecx_check_instance(const OSSL_PARAM params[])
+{
+    int ok = 1;
+    const OSSL_PARAM* p;
+
+    p = OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_INSTANCE);
+    if (p != NULL) {
+        char name[WP_ECX_MAX_INSTANCE_SIZE];
+        char* pName = name;
+
+        /* The parameter data may have no terminator, so copy it. */
+        if (!OSSL_PARAM_get_utf8_string(p, &pName, sizeof(name))) {
+            ok = 0;
+        }
+        else if ((XSTRCASECMP(name, "Ed25519") != 0) &&
+                 (XSTRCASECMP(name, "Ed448") != 0)) {
+            ok = 0;
+        }
+    }
+    if (ok) {
+        p = OSSL_PARAM_locate_const(params,
+            OSSL_SIGNATURE_PARAM_CONTEXT_STRING);
+        if ((p != NULL) && (p->data_size != 0)) {
+            ok = 0;
+        }
+    }
+
+    return ok;
+}
+
+/**
  * Initialize ECX signature context object for signing/verifying digested data.
  *
  * @param [in, out] ctx     ECX signature context object.
  * @param [in]      mdName  Name of digest algorithm to use on data.
  * @param [in]      ecx     ECX key object.
- * @param [in]      params  Parameters to initialize with. Unused.
+ * @param [in]      params  Parameters to initialize with.
  * @param [in]      op      Signature operation being performed.
  * @return  1 on success.
  * @return  0 on failure.
@@ -184,9 +234,10 @@ static int wp_ecx_digest_signverify_init(wp_EcxSigCtx *ctx,
 
     WOLFPROV_ENTER(WP_LOG_COMP_KE, "wp_ecx_digest_signverify_init");
 
-    (void)params;
-
     if ((mdName != NULL) && (mdName[0] != '\0')) {
+        ok = 0;
+    }
+    if (ok && (!wp_ecx_check_instance(params))) {
         ok = 0;
     }
 
@@ -458,6 +509,10 @@ static int wp_ed25519_digest_verify(wp_EcxSigCtx *ctx, unsigned char *sig,
     if (ok && ((!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(tbsLen)))) {
         ok = 0;
     }
+    /* A private-only key has no public half until it is derived. */
+    if (ok && (!wp_ecx_ensure_pub(ctx->ecx))) {
+        ok = 0;
+    }
     if (ok) {
         int res = 0;
         int rc = 0;
@@ -674,6 +729,10 @@ static int wp_ed448_digest_verify(wp_EcxSigCtx *ctx, unsigned char *sig,
         }
     }
     if (ok && ((!WP_FITS_WORD32(sigLen)) || (!WP_FITS_WORD32(tbsLen)))) {
+        ok = 0;
+    }
+    /* A private-only key has no public half until it is derived. */
+    if (ok && (!wp_ecx_ensure_pub(ctx->ecx))) {
         ok = 0;
     }
     if (ok) {

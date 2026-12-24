@@ -899,6 +899,92 @@ int test_ecx_null_init(void* data)
     return err;
 }
 
+/* Only pure EdDSA without a context string can be asked for. */
+int test_ecx_instance_params(void *data)
+{
+    static const struct {
+        const char* key;
+        const char* instance;
+        const char* context;
+        int works;
+    } cases[] = {
+#ifdef WP_HAVE_ED25519
+        { "ED25519", NULL,         NULL,  1 },
+        { "ED25519", "Ed25519",    NULL,  1 },
+        { "ED25519", "Ed25519",    "",    1 },
+        { "ED25519", "Ed25519ctx", "ctx", 0 },
+        { "ED25519", "Ed25519ph",  NULL,  0 },
+        { "ED25519", "An instance name that is too long", NULL, 0 },
+        { "ED25519", NULL,         "ctx", 0 },
+#endif
+#ifdef WP_HAVE_ED448
+        { "ED448",   "Ed448",      NULL,  1 },
+        { "ED448",   "Ed448",      "ctx", 0 },
+        { "ED448",   "Ed448ph",    NULL,  0 },
+#endif
+    };
+    int err = 0;
+    size_t i;
+
+    (void)data;
+
+    for (i = 0; (err == 0) && (i < ARRAY_SIZE(cases)); i++) {
+        OSSL_PARAM params[3];
+        OSSL_PARAM* p = params;
+        EVP_MD_CTX* signCtx = EVP_MD_CTX_new();
+        EVP_MD_CTX* verifyCtx = EVP_MD_CTX_new();
+        EVP_PKEY* pkey = EVP_PKEY_Q_keygen(wpLibCtx, NULL, cases[i].key);
+        char* name = NULL;
+        size_t nameLen;
+        int signRet;
+        int verifyRet;
+
+        if (cases[i].instance != NULL) {
+            /* An exact size copy: the data has no terminator. */
+            nameLen = strlen(cases[i].instance);
+            name = OPENSSL_malloc(nameLen);
+            if (name != NULL) {
+                memcpy(name, cases[i].instance, nameLen);
+                *p++ = OSSL_PARAM_construct_utf8_string("instance", name,
+                    nameLen);
+            }
+            else {
+                err = 1;
+            }
+        }
+        if (cases[i].context != NULL) {
+            *p++ = OSSL_PARAM_construct_octet_string("context-string",
+                (void*)cases[i].context, strlen(cases[i].context));
+        }
+        *p = OSSL_PARAM_construct_end();
+
+        if (err == 0) {
+            err = (signCtx == NULL) || (verifyCtx == NULL) || (pkey == NULL);
+        }
+        if (err == 0) {
+            signRet = EVP_DigestSignInit_ex(signCtx, NULL, NULL, wpLibCtx,
+                NULL, pkey, params);
+            verifyRet = EVP_DigestVerifyInit_ex(verifyCtx, NULL, NULL,
+                wpLibCtx, NULL, pkey, params);
+            err = ((signRet == 1) != cases[i].works) ||
+                  ((verifyRet == 1) != cases[i].works);
+        }
+        if (err != 0) {
+            PRINT_ERR_MSG("%s, instance %s, context %s: wrong result",
+                cases[i].key,
+                (cases[i].instance != NULL) ? cases[i].instance : "not set",
+                (cases[i].context != NULL) ? cases[i].context : "not set");
+        }
+
+        OPENSSL_free(name);
+        EVP_PKEY_free(pkey);
+        EVP_MD_CTX_free(verifyCtx);
+        EVP_MD_CTX_free(signCtx);
+    }
+
+    return err;
+}
+
 #ifdef WP_HAVE_X25519
 /*
  * Test that importing an X25519 private key and reading it back via
@@ -1642,6 +1728,68 @@ int test_ecx_shared_key_first_use(void *data)
 #endif
     return err;
 #endif /* WP_HAVE_ECX_SHARED_KEY_TEST */
+}
+
+static int wp_ecx_verify_priv_only(int type, const unsigned char* der,
+    size_t derLen, const char* algName)
+{
+    int err = 0;
+    EVP_PKEY* signer = NULL;
+    EVP_PKEY* key = NULL;
+    const unsigned char* sp = der;
+    const unsigned char* p = der;
+    unsigned char msg[] = "ECX verify with a private-only key";
+    unsigned char sig[WP_ECX_SIG_SIZE_MAX];
+    size_t sigLen = sizeof(sig);
+
+    PRINT_MSG("Verify as the first use of a private-only key (%s)", algName);
+
+    signer = d2i_PrivateKey_ex(type, NULL, &sp, (long)derLen, osslLibCtx,
+        NULL);
+    key = d2i_PrivateKey_ex(type, NULL, &p, (long)derLen, wpLibCtx, NULL);
+    if ((signer == NULL) || (key == NULL)) {
+        PRINT_ERR_MSG("Failed to load %s private-only key", algName);
+        err = 1;
+    }
+    if (err == 0) {
+        err = test_digest_sign(signer, osslLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, &sigLen, 0, 0);
+    }
+    if (err == 0) {
+        err = test_digest_verify(key, wpLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, sigLen, 0, 0);
+    }
+    if (err == 0) {
+        sig[1] ^= 0x80;
+        err = test_digest_verify(key, wpLibCtx, msg, sizeof(msg) - 1, NULL,
+            NULL, sig, sigLen, 0, 0) != 1;
+    }
+
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(signer);
+    return err;
+}
+
+/* A seed-only PKCS#8 key has no public half until it is derived. */
+int test_ecx_verify_priv_only(void *data)
+{
+    int err = 0;
+
+    (void)data;
+
+#ifdef WP_HAVE_ED25519
+    if (wp_ecx_verify_priv_only(EVP_PKEY_ED25519, ed25519_key_der,
+            sizeof(ed25519_key_der), "ED25519") != 0) {
+        err = 1;
+    }
+#endif
+#ifdef WP_HAVE_ED448
+    if (wp_ecx_verify_priv_only(EVP_PKEY_ED448, ed448_key_der,
+            sizeof(ed448_key_der), "ED448") != 0) {
+        err = 1;
+    }
+#endif
+    return err;
 }
 
 #endif /* defined(WP_HAVE_ED25519) || defined(WP_HAVE_ED448) */

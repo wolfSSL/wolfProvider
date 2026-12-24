@@ -48,6 +48,9 @@
 
 /* Parse wolfSSL's AES_BLOCK_SIZE enum before the fallback macro can shadow it. */
 #include <wolfssl/wolfcrypt/aes.h>
+#ifdef HAVE_FIPS
+    #include <wolfssl/wolfcrypt/fips.h>
+#endif
 #ifndef AES_BLOCK_SIZE
     #define AES_BLOCK_SIZE 16
 #endif
@@ -96,6 +99,11 @@ void print_buffer(const char *desc, const unsigned char *buffer, size_t len);
 #define TEST_DECL(func, data)        { #func, func, data, 0, 0, 0 }
 #endif
 
+/* A FIPS build refuses an HMAC key under 112 bits unless it opts out. */
+#if defined(HAVE_FIPS) && !defined(WP_ALLOW_NON_FIPS)
+    #define TEST_HMAC_SHORT_KEY_REFUSED
+#endif
+
 #ifndef CERTS_DIR
 #define CERTS_DIR "./certs"
 #endif
@@ -115,8 +123,30 @@ typedef struct TEST_CASE {
 #endif
 } TEST_CASE;
 
+#if defined(HAVE_PTHREAD) && !defined(WP_SINGLE_THREADED)
+#include <pthread.h>
+
+/* Holds worker threads until all have arrived, so they start together. */
+typedef struct TEST_GATE {
+    pthread_mutex_t lock;
+    pthread_cond_t  cond;
+    int             waiting;
+    int             open;
+} TEST_GATE;
+
+#define TEST_GATE_INIT \
+    { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0 }
+
+void test_gate_wait(TEST_GATE* gate);
+void test_gate_open(TEST_GATE* gate, int count);
+#endif
+
 int test_logging(void *data);
+int test_fips_v7_services(void *data);
 int test_ct_masks(void *data);
+int test_fips_v7_rejections(void *data);
+int test_fips_v7_pbkdf2_iterations(void *data);
+int test_fips_v7_key_import_pbkdf2(void *data);
 int test_fips_legacy_algorithms(void *data);
 int test_fips_legacy_kdfs(void *data);
 int test_fips_legacy_key_decrypt(void *data);
@@ -181,6 +211,7 @@ int test_digest_multi_update(void *data);
 #ifdef WP_HAVE_HMAC
 int test_hmac_create(void *data);
 int test_hmac_key_no_digest(void *data);
+int test_hmac_short_key(void *data);
 int test_hmac_multi_update(void *data);
 int test_hmac_reinit(void *data);
 int test_hmac_dup(void *data);
@@ -219,6 +250,7 @@ int test_hkdf_dup(void *data);
 
 #ifdef WP_HAVE_KBKDF
 int test_kbkdf(void *data);
+int test_kbkdf_hmac_key_len(void *data);
 #endif
 #ifdef WP_HAVE_KRB5KDF
 int test_krb5kdf(void *data);
@@ -237,7 +269,9 @@ int test_des3_tls_cbc(void *data);
 #endif
 
 #ifdef HAVE_AES_KEYWRAP
+int test_aes_wrap_custom_icv(void *data);
 int test_aes_wrap_size_query(void *data);
+int test_aes_wrap_roundtrip(void *data);
 #endif
 
 #ifdef WP_HAVE_AESECB
@@ -387,6 +421,20 @@ int test_pkey_verify(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
     const EVP_MD *rsaMd, const EVP_MD *rsaMgf1Md);
 int test_pkey_verify_recover(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *hash,
     size_t hashLen, unsigned char *sig, size_t sigLen, int padMode);
+int test_verify_named_md(EVP_PKEY *pkey, int padMode, const EVP_MD *md,
+    const EVP_MD *mgf1Md, int preHashed);
+#define TEST_VERIFY_OK              1
+#define TEST_VERIFY_MD_REFUSED      0
+#define TEST_VERIFY_MGF1_REFUSED    2
+#define TEST_VERIFY_ERROR           (-1)
+
+/* A FIPS v7 or later module does not approve SHA-1 for verifying either. */
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    #define TEST_SHA1_SIG_VERIFIES 0
+#else
+    #define TEST_SHA1_SIG_VERIFIES 1
+#endif
 
 int test_pkey_enc(EVP_PKEY *pkey, OSSL_LIB_CTX* libCtx, unsigned char *msg,
     size_t msgLen, unsigned char *ciphertext, size_t cipherLen, int padMode,
@@ -400,6 +448,7 @@ int test_pki_cipher_encrypts(EVP_PKEY* pkey, const char* fmt,
     const char* encProp, OSSL_LIB_CTX* decLibCtx, int cmpKey);
 int test_epki_encode_decode(EVP_PKEY* pkey, const char* fmt,
                   const char* encProp, OSSL_LIB_CTX* decLibCtx);
+int test_epki_from_openssl(EVP_PKEY* pkey, const char* fmt);
 int test_encoder_import_object(const char* algName, EVP_PKEY* pkey);
 int test_encoder_import_object_rejected(const char* algName, EVP_PKEY* pkey);
 int test_pkey_keygen_params(OSSL_LIB_CTX* libCtx, const char* name,
@@ -413,12 +462,21 @@ int test_pkey_dec_rsa(EVP_PKEY *pkey, unsigned char *msg, size_t msgLen,
                   unsigned char *ciphertext, size_t cipherLen, int padMode,
                   const EVP_MD *rsaMd, const EVP_MD *rsaMgf1Md);
 int test_rsa_sign_sha1(void *data);
+#if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+int test_rsa_verify_sha1(void *data);
+#endif
+#ifdef WP_HAVE_SHA256
+int test_rsa_pss_mgf1_reject_atomic(void *data);
+#endif
 int test_rsa_sign_verify_pkcs1(void *data);
 int test_rsa_sign_verify_recover_pkcs1(void *data);
 int test_rsa_verify_recover(void *data);
 int test_rsa_sign_verify_pss(void *data);
 int test_rsa_sign_verify_x931(void *data);
 int test_rsa_verify_short_sig(void *data);
+#ifdef WP_HAVE_SHA256
+int test_rsa_verify_md_len_mismatch(void *data);
+#endif
 int test_rsa_enc_dec_pkcs1(void *data);
 int test_rsa_enc_dec_oaep(void *data);
 int test_rsa_enc_dec_nopad(void *data);
@@ -447,6 +505,7 @@ int test_rsa_param_prefix_match(void* data);
 int test_rsa_kem_prefix_match(void* data);
 int test_rsa_pss_mgf1_get_params(void *data);
 int test_rsa_kem(void *data);
+int test_rsa_kem_modulus_sizes(void *data);
 int test_rsa_key_integrity(void* data);
 int test_rsa_concurrent_ops(void *data);
 int test_rsa_encoder_import_object(void *data);
@@ -610,6 +669,9 @@ int test_ecdsa_p256_pkey(void *data);
 int test_ecdsa_p256(void *data);
 int test_ecdsa_verify_undersized_hash(void *data);
 int test_ecdsa_verify_md_len_mismatch(void *data);
+#if defined(WP_HAVE_SHA1) && defined(WP_HAVE_SHA256)
+int test_ecdsa_verify_sha1(void *data);
+#endif
 int test_ecdsa_setup_md_reject_atomic(void *data);
 #endif /* WP_HAVE_EC_P256 */
 
@@ -657,6 +719,7 @@ int test_ecx_sign_verify_raw_priv(void *data);
 int test_ecx_sign_verify_raw_pub(void *data);
 int test_ecx_misc(void *data);
 int test_ecx_null_init(void *data);
+int test_ecx_instance_params(void *data);
 #ifdef WP_HAVE_X25519
 int test_ecx_x25519_raw_priv_roundtrip(void *data);
 int test_ecx_x25519_get_params_stale_ret(void *data);
@@ -665,6 +728,7 @@ int test_ecx_import_short_pub(void *data);
 #endif /* WP_HAVE_X25519 */
 int test_ecx_dup(void *data);
 int test_ecx_shared_key_first_use(void *data);
+int test_ecx_verify_priv_only(void *data);
 #endif
 
 #if defined(WP_HAVE_X25519) || defined(WP_HAVE_X448)
@@ -723,6 +787,7 @@ int test_mlx_encap_decap(void *data);
 int test_mlx_dup(void *data);
 int test_mlx_match(void *data);
 int test_mlkem_concurrent_ops(void *data);
+int test_mlkem_concurrent_first_use(void *data);
 #endif
 
 #ifdef WP_HAVE_MLDSA
@@ -750,6 +815,7 @@ int test_mldsa_x509_sign_verify(void *data);
 int test_mldsa_encoder_import_object(void *data);
 int test_mldsa_cross_provider_raw(void *data);
 int test_mldsa_concurrent_ops(void *data);
+int test_mldsa_concurrent_first_use(void *data);
 #endif
 
 #if defined(WP_HAVE_SLHDSA) && defined(WP_SLHDSA_TEST_SETS)

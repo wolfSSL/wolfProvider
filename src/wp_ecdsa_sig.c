@@ -493,12 +493,9 @@ static int wp_ecdsa_setup_md(wp_EcdsaSigCtx *ctx, const char *mdName,
             (hashType == WC_HASH_TYPE_MD5)) {
             ok = 0;
         }
-#ifdef HAVE_FIPS
-        if (ok && (hashType == WC_HASH_TYPE_SHA) &&
-            (op == EVP_PKEY_OP_SIGN)) {
+        if (ok && (!wp_fips_sig_md_ok(hashType, op))) {
             ok = 0;
         }
-#endif
 
         if (ok) {
             rc = wc_HashInit_ex(&ctx->hash, hashType, NULL, INVALID_DEVID);

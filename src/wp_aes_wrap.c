@@ -223,6 +223,37 @@ static const OSSL_PARAM* wp_aes_wrap_settable_ctx_params(wp_AesWrapCtx* ctx,
 }
 
 /**
+ * Check whether a FIPS build allows an integrity check value.
+ *
+ * FIPS v7 approves only the default value.
+ *
+ * @param [in] iv     Integrity check value.
+ * @param [in] ivLen  Length of the value in bytes.
+ * @return  1 when the value is allowed.
+ * @return  0 when the value is refused.
+ */
+static int wp_aes_wrap_iv_ok(const unsigned char* iv, size_t ivLen)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    size_t i;
+
+    for (i = 0; i < ivLen; i++) {
+        if (iv[i] != 0xa6) {
+            ok = 0;
+        }
+    }
+#else
+    (void)iv;
+    (void)ivLen;
+#endif
+
+    return ok;
+}
+
+/**
  * Initialization of an AES wrap.
  *
  * Internal. Handles both wrap and unwrap.
@@ -255,8 +286,12 @@ static int wp_aes_wrap_init(wp_AesWrapCtx *ctx, const unsigned char *key,
         if (ivLen != ctx->ivLen) {
             ok = 0;
         }
+        if (ok && (!wp_aes_wrap_iv_ok(iv, ivLen))) {
+            ok = 0;
+        }
         if (ok) {
             XMEMCPY(ctx->iv, iv, ivLen);
+            ctx->ivSet = 1;
         }
     }
 
@@ -268,7 +303,8 @@ static int wp_aes_wrap_init(wp_AesWrapCtx *ctx, const unsigned char *key,
         #if LIBWOLFSSL_VERSION_HEX >= 0x05000000
             int rc;
             WP_CHECK_FIPS_ALGO(WP_CAST_ALGO_AES);
-            rc = wc_AesSetKey(&ctx->aes, key, (word32)ctx->keyLen, iv,
+            /* wc_AesSetKey() would read a 16-byte IV that is not used here. */
+            rc = wc_AesSetKey(&ctx->aes, key, (word32)ctx->keyLen, NULL,
                 wrap ? AES_ENCRYPTION : AES_DECRYPTION);
             if (rc != 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesSetKey", rc);
@@ -391,8 +427,10 @@ static int wp_aes_wrap_update(wp_AesWrapCtx *ctx, unsigned char *out,
             }
         }
         else {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_AesKeyUnWrap_ex(&ctx->aes, in, (word32)inLen, out, outSz,
                 iv);
+            PRIVATE_KEY_LOCK();
             if (rc <= 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesKeyUnWrap_ex", rc);
                 ok = 0;
@@ -408,8 +446,10 @@ static int wp_aes_wrap_update(wp_AesWrapCtx *ctx, unsigned char *out,
             }
         }
         else {
+            PRIVATE_KEY_UNLOCK();
             rc = wc_AesKeyUnWrap(ctx->key, ctx->keyLen, in, inLen, out, outSz,
                 iv);
+            PRIVATE_KEY_LOCK();
             if (rc <= 0) {
                 WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wc_AesKeyUnWrap", rc);
                 ok = 0;
@@ -632,10 +672,10 @@ IMPLEMENT_AES_WRAP_DISPATCH(fname, kBits, ivBits)
  */
 
 /** wp_aes256wrap_functions */
-IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 256, 128)
+IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 256, 64)
 /** wp_aes192wrap_functions */
-IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 192, 128)
+IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 192, 64)
 /** wp_aes128wrap_functions */
-IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 128, 128)
+IMPLEMENT_AES_WRAP(wrap, wrap, WRAP, 128, 64)
 
 #endif

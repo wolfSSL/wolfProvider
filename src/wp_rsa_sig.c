@@ -159,13 +159,9 @@ static int wp_rsa_setup_md(wp_RsaSigCtx* ctx, const char* mdName,
         {
             ok = 0;
         }
-#ifdef HAVE_FIPS
-        if (ok && (hashType == WC_HASH_TYPE_SHA) && (op == EVP_PKEY_OP_SIGN)) {
+        if (ok && (!wp_fips_sig_md_ok(hashType, op))) {
             ok = 0;
         }
-#else
-        (void)op;
-#endif
         if (ok) {
 #if LIBWOLFSSL_VERSION_HEX >= 0x05007004
             ctx->hash.type = hashType;
@@ -224,15 +220,20 @@ static int wp_rsa_setup_mgf1_md(wp_RsaSigCtx* ctx, const char* mdName,
     WOLFPROV_ENTER(WP_LOG_COMP_RSA, "wp_rsa_setup_mgf1_md");
 
     if (mdName != NULL) {
-        OPENSSL_strlcpy(ctx->mgf1MdName, mdName, sizeof(ctx->mgf1MdName));
         mgf = wp_name_to_wc_mgf(ctx->libCtx, mdName, mdProps);
         if (mgf == WC_MGF1NONE) {
+            ok = 0;
+        }
+        /* Asked as a verify, so only FIPS v7 and later refuse SHA-1 here. */
+        if (ok && (mgf == WC_MGF1SHA1) &&
+                (!wp_fips_sig_md_ok(WC_HASH_TYPE_SHA, EVP_PKEY_OP_VERIFY))) {
             ok = 0;
         }
         if (ok && ctx->mgfSet && (ctx->mgf != mgf)) {
             ok = 0;
         }
         if (ok) {
+            OPENSSL_strlcpy(ctx->mgf1MdName, mdName, sizeof(ctx->mgf1MdName));
             ctx->mgf    = mgf;
             ctx->mgfSet = 1;
         }
@@ -470,6 +471,36 @@ static int wp_rsa_check_pss_salt_len(wp_RsaSigCtx* ctx)
 }
 
 /**
+ * Get the PSS salt length to use when the application does not set one.
+ *
+ * Before OpenSSL 3.1 that is the longest salt, which a FIPS v7 module refuses.
+ *
+ * @param [in] op  Signature operation to perform.
+ * @return  OpenSSL salt length value.
+ */
+static int wp_rsa_pss_default_salt_len(int op)
+{
+    int saltLen;
+
+    (void)op;
+
+#ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
+    saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
+#elif defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    saltLen = RSA_PSS_SALTLEN_DIGEST;
+#ifdef WOLFSSL_PSS_SALT_LEN_DISCOVER
+    if (op != EVP_PKEY_OP_SIGN) {
+        saltLen = RSA_PSS_SALTLEN_AUTO;
+    }
+#endif
+#else
+    saltLen = RSA_PSS_SALTLEN_AUTO;
+#endif
+
+    return saltLen;
+}
+
+/**
  * Initialize RSA signature context object for signing/verification.
  *
  * @param [in, out] ctx     RSA signature context object.
@@ -517,11 +548,7 @@ static int wp_rsa_signverify_init(wp_RsaSigCtx* ctx, wp_Rsa* rsa,
         }
         else if (!wp_rsa_get_pss_params_set(ctx->rsa)) {
             ctx->padMode = RSA_PKCS1_PSS_PADDING;
-        #ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
-        #else
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO;
-        #endif
+            ctx->saltLen = wp_rsa_pss_default_salt_len(op);
             ctx->minSaltLen = -1;
 
             /* If we have already set PSS salt len, use that */
@@ -536,11 +563,7 @@ static int wp_rsa_signverify_init(wp_RsaSigCtx* ctx, wp_Rsa* rsa,
             char* mgfMdName;
 
             ctx->padMode = RSA_PKCS1_PSS_PADDING;
-        #ifdef RSA_PSS_SALTLEN_AUTO_DIGEST_MAX
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
-        #else
-            ctx->saltLen = RSA_PSS_SALTLEN_AUTO;
-        #endif
+            ctx->saltLen = wp_rsa_pss_default_salt_len(op);
 
             wp_rsa_get_pss_mds(ctx->rsa, &mdName, &mgfMdName);
             if ((mdName == NULL) || (mdName[0] == '\0')) {
@@ -1095,14 +1118,24 @@ static int wp_rsa_verify_pkcs1(wp_RsaSigCtx* ctx, const unsigned char* sig,
     int rc = 0;
     unsigned char* encodedDigest = NULL;
     int encodedDigestLen = 0;
+#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
+    enum wc_HashType hashType = ctx->hash.type;
+#else
+    enum wc_HashType hashType = ctx->hashType;
+#endif
 
     WOLFPROV_ENTER(WP_LOG_COMP_RSA, "wp_rsa_verify_pkcs1");
 
     if (!WP_FITS_WORD32(sigLen)) {
         return 0;
     }
+    /* A named digest fixes the input length, as it does when signing. */
+    if ((hashType != WC_HASH_TYPE_NONE) &&
+            (tbsLen != (size_t)wc_HashGetDigestSize(hashType))) {
+        ok = 0;
+    }
 
-    if (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1) {
+    if (ok && (wp_lock(wp_rsa_get_mutex(ctx->rsa)) != 1)) {
         ok = 0;
     }
     if (ok) {
@@ -1116,20 +1149,14 @@ static int wp_rsa_verify_pkcs1(wp_RsaSigCtx* ctx, const unsigned char* sig,
         }
     }
 
-    if (ok && ((size_t)rc > tbsLen)) {
+    if (ok && (hashType != WC_HASH_TYPE_NONE) && ((size_t)rc > tbsLen)) {
         encodedDigest = (unsigned char*)OPENSSL_malloc(MAX_DER_DIGEST_SZ);
         if (encodedDigest == NULL) {
             ok = 0;
         }
         if (ok) {
             encodedDigestLen = wc_EncodeSignature(encodedDigest, tbs,
-                (word32)tbsLen, wc_HashGetOID(
-#if LIBWOLFSSL_VERSION_HEX >= 0x05007004
-                    ctx->hash.type
-#else
-                    ctx->hashType
-#endif
-                    ));
+                (word32)tbsLen, wc_HashGetOID(hashType));
             if (encodedDigestLen <= 0) {
                 ok = 0;
             }
@@ -2280,6 +2307,10 @@ static int wp_rsa_set_pad_mode(wp_RsaSigCtx* ctx, const OSSL_PARAM* p)
         ok = 0;
     }
 
+    if (ok && ((padMode == RSA_NO_PADDING) || (padMode == RSA_X931_PADDING)) &&
+            (!wp_fips_service_ok("An RSA signature with this padding"))) {
+        ok = 0;
+    }
     if (ok) {
         if (padMode == RSA_PKCS1_PSS_PADDING) {
             /* Nothing to do. */

@@ -270,7 +270,7 @@ install_wolfssl() {
                 WOLFSSL_FIPS_CONFIG_CFLAGS="${WOLFSSL_FIPS_CONFIG_CFLAGS} -DHAVE_FORCE_FIPS_FAILURE"
             fi
 
-            WOLFSSL_CONFIG_OPTS=$WOLFSSL_FIPS_CONFIG_OPTS
+            WOLFSSL_CONFIG_OPTS="${WOLFSSL_FIPS_CONFIG_OPTS}${WOLFSSL_PQC_CONFIG_OPTS}"
             WOLFSSL_CONFIG_CFLAGS=$WOLFSSL_FIPS_CONFIG_CFLAGS
             # Only run fips-check if not using a bundle
             if [ -z "$WOLFSSL_FIPS_BUNDLE" ] && [ ! -e "XXX-fips-test" ]; then

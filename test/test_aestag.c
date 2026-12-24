@@ -2592,8 +2592,14 @@ static int test_aes_gcm_tag_len_helper(OSSL_LIB_CTX *libCtx,
     EVP_CIPHER *cipher = NULL;
     EVP_CIPHER_CTX *ctx = NULL;
     unsigned char tag[16];
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    static const int invalidLen[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    static const int validLen[] = { 12, 13, 14, 15, 16 };
+#else
     static const int invalidLen[] = { 1, 2, 3, 5, 6, 7 };
     static const int validLen[] = { 4, 8, 12, 13, 14, 15, 16 };
+#endif
     int numInvalid = (int)(sizeof(invalidLen) / sizeof(invalidLen[0]));
     int numValid = (int)(sizeof(validLen) / sizeof(validLen[0]));
 
