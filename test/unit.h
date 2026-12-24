@@ -447,6 +447,7 @@ int test_rsa_param_prefix_match(void* data);
 int test_rsa_kem_prefix_match(void* data);
 int test_rsa_pss_mgf1_get_params(void *data);
 int test_rsa_kem(void *data);
+int test_rsa_kem_modulus_sizes(void *data);
 int test_rsa_key_integrity(void* data);
 int test_rsa_concurrent_ops(void *data);
 int test_rsa_encoder_import_object(void *data);

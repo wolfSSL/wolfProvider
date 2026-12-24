@@ -205,17 +205,17 @@ static int wp_rsakem_decapsulate_init(wp_RsaKemCtx* ctx, wp_Rsa* rsa,
     return wp_rsakem_init(ctx, rsa, params, EVP_PKEY_OP_DECAPSULATE);
 }
 
-static int wp_mp_rand(mp_int* a, int digits, WC_RNG* rng)
+static int wp_mp_rand(mp_int* a, int bits, WC_RNG* rng)
 {
     int rc;
     size_t cnt;
     unsigned char* buf;
 
-    if (digits <= 0) {
+    if (bits <= 0) {
         return BAD_FUNC_ARG;
     }
 
-    cnt = (size_t)digits * sizeof(mp_digit);
+    cnt = ((size_t)bits + 7) / 8;
     buf = (unsigned char*)OPENSSL_malloc(cnt);
     if (buf == NULL) {
         return MEMORY_E;
@@ -223,6 +223,8 @@ static int wp_mp_rand(mp_int* a, int digits, WC_RNG* rng)
 
     rc = wc_RNG_GenerateBlock(rng, buf, (word32)cnt);
     if (rc == 0) {
+        /* Keep only the requested number of bits. */
+        buf[0] &= (unsigned char)(0xff >> ((8 - (bits % 8)) % 8));
         rc = mp_read_unsigned_bin(a, buf, (int)cnt);
     }
     OPENSSL_clear_free(buf, cnt);
@@ -265,8 +267,8 @@ static int wp_rsasve_gen_rand_bytes(wp_RsaKemCtx* ctx, unsigned char* out)
         }
     }
     while (ok) {
-        /* r = random number with all words filled. */
-        rc = wp_mp_rand(&r, mod.used, &ctx->rng);
+        /* r = random number with as many bits as the modulus. */
+        rc = wp_mp_rand(&r, mp_count_bits(&mod), &ctx->rng);
         if (rc != 0) {
             WOLFPROV_MSG_DEBUG_RETCODE(WP_LOG_LEVEL_DEBUG, "wp_mp_rand", rc);
             ok = 0;
