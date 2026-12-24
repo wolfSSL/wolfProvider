@@ -483,6 +483,7 @@ static int wp_aead_cache_in(wp_AeadCtx *ctx, const unsigned char *in,
  * GCM tags must be 4, 8, 12, 13, 14, 15 or 16 bytes (NIST SP 800-38D).
  * CCM tags must be 4, 6, 8, 10, 12, 14 or 16 bytes (NIST SP 800-38C /
  * RFC 3610).
+ * A FIPS v7 module takes no GCM tag shorter than 12 bytes.
  *
  * Note: for GCM this is intentionally stricter than OpenSSL's default
  * provider, which accepts any non-zero tag length up to 16 on
@@ -505,6 +506,11 @@ static int wp_aead_tag_len_valid(int mode, size_t sz)
     if (mode == EVP_CIPH_GCM_MODE) {
         ok = (sz == 4) || (sz == 8) || (sz == 12) || (sz == 13) ||
              (sz == 14) || (sz == 15) || (sz == 16);
+    #if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+        !defined(WP_ALLOW_NON_FIPS)
+        /* The module makes a full tag and never sees it truncated. */
+        ok = ok && (sz >= WOLFSSL_MIN_AUTH_TAG_SZ);
+    #endif
     }
     else if (mode == EVP_CIPH_CCM_MODE) {
         ok = (sz == 4) || (sz == 6) || (sz == 8) || (sz == 10) ||
