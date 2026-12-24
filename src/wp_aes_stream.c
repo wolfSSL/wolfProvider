@@ -79,6 +79,19 @@ static int wp_aes_stream_set_ctx_params(wp_AesStreamCtx *ctx,
 
 
 /**
+ * Check whether the cipher mode may be used. CTS is the only CBC mode here.
+ *
+ * @param [in] ctx  AES stream context object.
+ * @return  1 when the mode may be used.
+ * @return  0 when a FIPS v7 build refuses it.
+ */
+static int wp_aes_stream_mode_ok(const wp_AesStreamCtx *ctx)
+{
+    return (ctx->mode != EVP_CIPH_CBC_MODE) ||
+        wp_fips_service_ok("AES-CBC-CTS");
+}
+
+/**
  * Free the AES stream context object.
  *
  * @param [in, out] ctx  AES stream context object.
@@ -315,6 +328,9 @@ static int wp_aes_stream_init(wp_AesStreamCtx *ctx, const unsigned char *key,
     ctx->enc = enc;
 
     if (!wolfssl_prov_is_running()) {
+        ok = 0;
+    }
+    if (ok && (!wp_aes_stream_mode_ok(ctx))) {
         ok = 0;
     }
 
@@ -659,7 +675,7 @@ static int wp_aes_stream_doit(wp_AesStreamCtx *ctx, unsigned char *out,
 #endif
 #ifdef WP_HAVE_AESCTS
     if (ctx->mode == EVP_CIPH_CBC_MODE) {
-        if (ctx->updated) {
+        if (ctx->updated || (!wp_aes_stream_mode_ok(ctx))) {
             ok = 0;
         }
         if (inLen < AES_BLOCK_SIZE) {
@@ -738,15 +754,17 @@ static int wp_aes_stream_update(wp_AesStreamCtx *ctx, unsigned char *out,
 static int wp_aes_stream_final(wp_AesStreamCtx* ctx, unsigned char *out,
     size_t *outLen, size_t outSize)
 {
+    int ok;
+
     /* Nothing to do as all the data has been processed in update. */
-    (void)ctx;
     (void)out;
     (void)outSize;
 
     WOLFPROV_ENTER(WP_LOG_COMP_AES, "wp_aes_stream_final");
+    ok = wp_aes_stream_mode_ok(ctx);
     *outLen = 0;
-    WOLFPROV_LEAVE(WP_LOG_COMP_AES, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), 1);
-    return 1;
+    WOLFPROV_LEAVE(WP_LOG_COMP_AES, __FILE__ ":" WOLFPROV_STRINGIZE(__LINE__), ok);
+    return ok;
 }
 
 /**

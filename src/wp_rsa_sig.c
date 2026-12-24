@@ -2281,6 +2281,10 @@ static int wp_rsa_set_pad_mode(wp_RsaSigCtx* ctx, const OSSL_PARAM* p)
         ok = 0;
     }
 
+    if (ok && ((padMode == RSA_NO_PADDING) || (padMode == RSA_X931_PADDING)) &&
+            (!wp_fips_service_ok("An RSA signature with this padding"))) {
+        ok = 0;
+    }
     if (ok) {
         if (padMode == RSA_PKCS1_PSS_PADDING) {
             /* Nothing to do. */

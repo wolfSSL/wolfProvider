@@ -826,4 +826,199 @@ int test_fips_legacy_key_decrypt(void* data)
     ERR_clear_error();
     return err;
 }
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+
+/* Returns 1 when the errors queued since the last clear name a refusal. */
+static int test_fips_v7_not_supported(void)
+{
+    unsigned long code;
+    int found = 0;
+
+    while ((code = ERR_get_error()) != 0) {
+        found |= (ERR_GET_LIB(code) == ERR_LIB_PROV) &&
+            (ERR_GET_REASON(code) == PROV_R_NOT_SUPPORTED);
+    }
+
+    return found;
+}
+
+static int test_fips_v7_kdf_services(void)
+{
+    static const char* const names[] = {
+#ifdef WP_HAVE_KBKDF
+        "KBKDF",
+#endif
+#ifdef WP_HAVE_KRB5KDF
+        "KRB5KDF",
+#endif
+#ifdef WP_HAVE_PBE
+        "PKCS12KDF",
+#endif
+        NULL
+    };
+    EVP_KDF* kdf;
+    EVP_KDF_CTX* ctx;
+    size_t i;
+    int err = 0;
+
+    for (i = 0; names[i] != NULL; i++) {
+        kdf = EVP_KDF_fetch(wpLibCtx, names[i], "provider=wolfprov");
+        if (kdf == NULL) {
+            PRINT_ERR_MSG("FIPS v7 build does not claim: %s", names[i]);
+            err = 1;
+        }
+        else {
+            ERR_clear_error();
+            ctx = EVP_KDF_CTX_new(kdf);
+            if ((ctx != NULL) || !test_fips_v7_not_supported()) {
+                PRINT_ERR_MSG("FIPS v7 did not refuse: %s", names[i]);
+                err = 1;
+            }
+            EVP_KDF_CTX_free(ctx);
+        }
+        EVP_KDF_free(kdf);
+    }
+
+    return err;
+}
+
+#ifdef WP_HAVE_AESCTS
+/* A caller that ignores the failed init must be refused at every later step. */
+static int test_fips_v7_cts_services(void)
+{
+    static const char* const names[] = {
+        "AES-128-CBC-CTS", "AES-192-CBC-CTS", "AES-256-CBC-CTS"
+    };
+    EVP_CIPHER* cipher;
+    EVP_CIPHER_CTX* ctx;
+    unsigned char key[32], iv[16], in[32], out[48];
+    size_t i;
+    int enc, len, err = 0;
+
+    test_fips_v7_fill(key, sizeof(key));
+    test_fips_v7_fill(iv, sizeof(iv));
+    test_fips_v7_fill(in, sizeof(in));
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        cipher = EVP_CIPHER_fetch(wpLibCtx, names[i], "provider=wolfprov");
+        if (cipher == NULL) {
+            PRINT_ERR_MSG("FIPS v7 build does not claim: %s", names[i]);
+            err = 1;
+        }
+        for (enc = 0; (cipher != NULL) && (enc <= 1); enc++) {
+            ctx = EVP_CIPHER_CTX_new();
+            ERR_clear_error();
+            if ((ctx == NULL) ||
+                    (EVP_CipherInit_ex2(ctx, cipher, key, iv, enc,
+                        NULL) != 0) ||
+                    !test_fips_v7_not_supported() ||
+                    (EVP_CipherUpdate(ctx, out, &len, in,
+                        (int)sizeof(in)) != 0) ||
+                    !test_fips_v7_not_supported() ||
+                    (EVP_CipherFinal_ex(ctx, out, &len) != 0) ||
+                    !test_fips_v7_not_supported()) {
+                PRINT_ERR_MSG("FIPS v7 did not refuse: %s", names[i]);
+                err = 1;
+            }
+            EVP_CIPHER_CTX_free(ctx);
+        }
+        EVP_CIPHER_free(cipher);
+    }
+
+    return err;
+}
+#endif
+
+#ifdef WP_HAVE_RSA
+static int test_fips_v7_rsa_paddings(void)
+{
+    static const struct {
+        int pad;
+        int allowed;
+    } pads[] = {
+        { RSA_PKCS1_PADDING, 1 },
+        { RSA_NO_PADDING, 0 },
+        { RSA_X931_PADDING, 0 }
+    };
+    EVP_PKEY* key = EVP_PKEY_Q_keygen(wpLibCtx, NULL, "RSA", (size_t)2048);
+    EVP_PKEY_CTX* ctx;
+    size_t i;
+    int op, ok, err = (key == NULL);
+
+    for (op = 0; !err && (op < 3); op++) {
+        for (i = 0; i < sizeof(pads) / sizeof(pads[0]); i++) {
+            ctx = EVP_PKEY_CTX_new_from_pkey(wpLibCtx, key,
+                "provider=wolfprov");
+            if (op == 0) {
+                ok = EVP_PKEY_sign_init(ctx);
+            }
+            else if (op == 1) {
+                ok = EVP_PKEY_verify_init(ctx);
+            }
+            else {
+                ok = EVP_PKEY_verify_recover_init(ctx);
+            }
+            ERR_clear_error();
+            if ((ok != 1) || ((EVP_PKEY_CTX_set_rsa_padding(ctx,
+                    pads[i].pad) > 0) != pads[i].allowed) ||
+                    (test_fips_v7_not_supported() == pads[i].allowed)) {
+                PRINT_ERR_MSG("Wrong FIPS v7 RSA padding policy: %d / %d", op,
+                    pads[i].pad);
+                err = 1;
+            }
+            EVP_PKEY_CTX_free(ctx);
+        }
+    }
+
+    EVP_PKEY_free(key);
+    return err;
+}
+#endif
+
+static int test_fips_v7_tls_group(const OSSL_PARAM params[], void* arg)
+{
+    const OSSL_PARAM* p = OSSL_PARAM_locate_const(params,
+        OSSL_CAPABILITY_TLS_GROUP_NAME);
+    const char* name = NULL;
+
+    (void)arg;
+    return (p != NULL) && OSSL_PARAM_get_utf8_string_ptr(p, &name) &&
+        (strcmp(name, "x448") != 0) && (strncmp(name, "ffdhe", 5) != 0);
+}
+
+/* The module has none of these services. DH and X448 are not offered, so TLS
+ * does not choose them; the rest are claimed and refused. */
+int test_fips_v7_services(void* data)
+{
+    static const char* const absent[] = { "DH", "DHX", "X448" };
+    EVP_KEYMGMT* keymgmt;
+    size_t i;
+    int err;
+
+    (void)data;
+    err = test_fips_v7_kdf_services();
+#ifdef WP_HAVE_AESCTS
+    err |= test_fips_v7_cts_services();
+#endif
+#ifdef WP_HAVE_RSA
+    err |= test_fips_v7_rsa_paddings();
+#endif
+    for (i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
+        keymgmt = EVP_KEYMGMT_fetch(wpLibCtx, absent[i], "provider=wolfprov");
+        if (keymgmt != NULL) {
+            PRINT_ERR_MSG("FIPS v7 build offers: %s", absent[i]);
+            err = 1;
+        }
+        EVP_KEYMGMT_free(keymgmt);
+    }
+    if (OSSL_PROVIDER_get_capabilities(wpProv, "TLS-GROUP",
+            test_fips_v7_tls_group, NULL) != 1) {
+        PRINT_ERR_MSG("FIPS v7 build advertises a DH or X448 TLS group");
+        err = 1;
+    }
+    ERR_clear_error();
+
+    return err;
+}
+#endif /* HAVE_FIPS >= 7.0 */
 #endif /* WP_FIPS_DENY_LEGACY */

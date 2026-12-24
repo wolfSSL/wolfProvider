@@ -154,7 +154,9 @@ static const OSSL_PARAM wp_param_group_list[][11] = {
     WP_TLS_GROUP_ENTRY_EC(    "brainpoolP512r1", "brainpoolP512r1", 7 ),
 #endif
     WP_TLS_GROUP_ENTRY_X25519("x25519"         , "X25519"         , 8 ),
+#ifdef WP_HAVE_X448
     WP_TLS_GROUP_ENTRY_X448(  "x448"           , "X448"           , 9 ),
+#endif
 #ifdef WP_HAVE_DH
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe2048"      , "ffdhe2048"      , 10),
     WP_TLS_GROUP_ENTRY_DH(    "ffdhe3072"      , "ffdhe3072"      , 11),

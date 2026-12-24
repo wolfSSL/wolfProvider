@@ -518,9 +518,27 @@ static const OSSL_PARAM* wp_kdf_pkcs12_settable_ctx_params(wp_Pbkdf2Ctx* ctx,
     return wp_pkcs12_supported_settable_ctx_params;
 }
 
+/**
+ * Create a new PKCS12KDF context object.
+ *
+ * @param [in] provCtx  wolfProvider context object.
+ * @return  NULL on failure or when a FIPS v7 build refuses PKCS12KDF.
+ * @return  PBKDF2 context object on success.
+ */
+static wp_Pbkdf2Ctx* wp_kdf_pkcs12_new(WOLFPROV_CTX* provCtx)
+{
+    wp_Pbkdf2Ctx* ctx = NULL;
+
+    if (wp_fips_service_ok("PKCS12KDF")) {
+        ctx = wp_kdf_pbkdf2_new(provCtx);
+    }
+
+    return ctx;
+}
+
 /** Dispatch table for PBKDF2 functions implemented using wolfSSL. */
 const OSSL_DISPATCH wp_kdf_pkcs12_functions[] = {
-    { OSSL_FUNC_KDF_NEWCTX,              (DFUNC)wp_kdf_pbkdf2_new             },
+    { OSSL_FUNC_KDF_NEWCTX,              (DFUNC)wp_kdf_pkcs12_new             },
     { OSSL_FUNC_KDF_FREECTX,             (DFUNC)wp_kdf_pbkdf2_free            },
     { OSSL_FUNC_KDF_RESET,               (DFUNC)wp_kdf_pbkdf2_reset           },
     { OSSL_FUNC_KDF_DERIVE,              (DFUNC)wp_kdf_pkcs12_derive          },

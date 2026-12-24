@@ -952,6 +952,31 @@ static const wp_cipher wp_cipher_names[] = {
 #endif
 
 /**
+ * Check whether a service that the FIPS v7 module does not have may be used.
+ *
+ * wolfCrypt cannot refuse these: they are built from approved primitives.
+ *
+ * @param [in] name  Name of the service for the error message.
+ * @return  1 when the service may be used.
+ * @return  0 when the service is refused.
+ */
+int wp_fips_service_ok(const char* name)
+{
+    int ok = 1;
+
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0) && \
+    !defined(WP_ALLOW_NON_FIPS)
+    ERR_raise_data(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED,
+        "%s is not a FIPS v7 module service", name);
+    ok = 0;
+#else
+    (void)name;
+#endif
+
+    return ok;
+}
+
+/**
  * Get the cipher based on the parameters in the array.
  *
  * An absent cipher parameter leaves the outputs unchanged. A NULL cipher

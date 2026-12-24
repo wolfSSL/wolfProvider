@@ -185,6 +185,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_fips_legacy_algorithms, NULL),
     TEST_DECL(test_fips_legacy_kdfs, NULL),
     TEST_DECL(test_fips_legacy_key_decrypt, NULL),
+#if defined(HAVE_FIPS) && FIPS_VERSION_GE(7,0)
+    TEST_DECL(test_fips_v7_services, NULL),
+#endif
 #endif
     TEST_DECL(test_logging, &debug),
     TEST_DECL(test_ct_masks, NULL),
@@ -276,10 +279,14 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_hkdf, NULL),
     TEST_DECL(test_hkdf_dup, NULL),
 #endif
-#ifdef WP_HAVE_KBKDF
+#if defined(WP_HAVE_KBKDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_kbkdf, NULL),
 #endif
-#ifdef WP_HAVE_KRB5KDF
+#if defined(WP_HAVE_KRB5KDF) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_krb5kdf, NULL),
 #endif
 #ifdef WP_HAVE_SSHKDF
@@ -327,7 +334,9 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_aes128_cfb_reinit, NULL),
     TEST_DECL(test_aes_cfb_large_update, NULL),
 #endif
-#ifdef WP_HAVE_AESCTS
+#if defined(WP_HAVE_AESCTS) && \
+    (!defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+     defined(WP_ALLOW_NON_FIPS))
     TEST_DECL(test_aes128_cts, NULL),
     TEST_DECL(test_aes256_cts, NULL),
     TEST_DECL(test_aes_cts_modes, NULL),
@@ -440,7 +449,10 @@ TEST_CASE test_case[] = {
     TEST_DECL(test_rsa_sign_verify_recover_pkcs1, NULL),
     TEST_DECL(test_rsa_verify_recover, NULL),
     TEST_DECL(test_rsa_sign_verify_pss, NULL),
+#if !defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS)
     TEST_DECL(test_rsa_sign_verify_x931, NULL),
+#endif
     TEST_DECL(test_rsa_verify_short_sig, NULL),
     TEST_DECL(test_rsa_enc_dec_pkcs1, NULL),
     TEST_DECL(test_rsa_enc_dec_oaep, NULL),

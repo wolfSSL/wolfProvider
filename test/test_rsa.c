@@ -31,6 +31,12 @@
 
 #ifdef WP_HAVE_RSA
 
+/* FIPS v7 refuses X9.31 and unpadded signatures: test_fips_v7_services. */
+#if !defined(HAVE_FIPS) || FIPS_VERSION_LT(7,0) || \
+    defined(WP_ALLOW_NON_FIPS)
+    #define TEST_RSA_X931_NO_PAD_SIG
+#endif
+
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #endif
@@ -1102,6 +1108,12 @@ int test_rsa_verify_recover(void *data)
             err = EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) > 0;
             ERR_clear_error();
         }
+#ifndef TEST_RSA_X931_NO_PAD_SIG
+        if (libCtxs[i] == wpLibCtx) {
+            EVP_PKEY_CTX_free(ctx);
+            break;
+        }
+#endif
         /* No padding. */
         if (err == 0) {
             err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
@@ -1924,10 +1936,12 @@ int test_rsa_verify_short_sig(void *data)
                 "SHA256", NULL, sig + 1, sigLen - 1, RSA_PKCS1_PADDING,
                 0) != 1;
         }
+#ifdef TEST_RSA_X931_NO_PAD_SIG
         if (err == 0) {
             err = test_pkey_verify(pkey, libCtxs[i], raw, sizeof(raw), sig + 1,
                 sigLen - 1, RSA_NO_PADDING, NULL, NULL);
         }
+#endif
         if (err == 0) {
             EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(libCtxs[i], pkey,
                 NULL);
@@ -1937,6 +1951,7 @@ int test_rsa_verify_short_sig(void *data)
                 (EVP_PKEY_verify_recover(ctx, recovered, &len, sig + 1,
                     sigLen - 1) != 1) || (len != sizeof(tbs)) ||
                 (memcmp(recovered, tbs, sizeof(tbs)) != 0);
+#ifdef TEST_RSA_X931_NO_PAD_SIG
             if (err == 0) {
                 len = sizeof(recovered);
                 err = (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_NO_PADDING) <= 0) ||
@@ -1944,6 +1959,7 @@ int test_rsa_verify_short_sig(void *data)
                         sigLen - 1) != 1) || (len != sizeof(raw)) ||
                     (memcmp(recovered, raw, sizeof(raw)) != 0);
             }
+#endif
             if (err == 0) {
                 len = sizeof(recovered);
                 err = (EVP_PKEY_verify_recover_init(ctx) != 1) ||
@@ -4719,7 +4735,7 @@ static void* test_rsa_conc_worker(void *arg)
         if (err == 0) {
             err = test_rsa_conc_kem(a->pkey);
         }
-#ifdef WP_HAVE_SHA256
+#if defined(WP_HAVE_SHA256) && defined(TEST_RSA_X931_NO_PAD_SIG)
         if (err == 0) {
             sigLen = sizeof(sig);
             err = test_pkey_sign(a->pkey, wpLibCtx, hash, sizeof(hash), sig,
@@ -4729,12 +4745,13 @@ static void* test_rsa_conc_worker(void *arg)
             err = test_pkey_verify(a->pkey, wpLibCtx, hash, sizeof(hash), sig,
                 sigLen, RSA_X931_PADDING, EVP_sha256(), EVP_sha256());
         }
-#endif /* WP_HAVE_SHA256 */
+#endif
 #ifdef WOLFSSL_RSA_KEY_CHECK
         if (err == 0) {
             err = test_rsa_conc_check(a->pkey);
         }
 #endif /* WOLFSSL_RSA_KEY_CHECK */
+#ifdef TEST_RSA_X931_NO_PAD_SIG
         if (err == 0) {
             sigLen = sizeof(sig);
             err = test_pkey_sign(a->pkey, wpLibCtx, nopad, sizeof(nopad), sig,
@@ -4744,6 +4761,7 @@ static void* test_rsa_conc_worker(void *arg)
             err = test_pkey_verify(a->pkey, wpLibCtx, nopad, sizeof(nopad), sig,
                 sigLen, RSA_NO_PADDING, NULL, NULL);
         }
+#endif
         if (err == 0) {
             err = test_pkey_enc(a->pkey, wpLibCtx, nopad, sizeof(nopad), ct,
                 sizeof(ct), RSA_NO_PADDING, NULL, NULL);
