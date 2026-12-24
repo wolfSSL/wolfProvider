@@ -761,7 +761,9 @@ static int test_foreign_load_no_mldsa_cast(void)
         { "RSA PKCS#8", rsa_pkcs8_der, sizeof(rsa_pkcs8_der) },
         { "RSA SPKI", rsa_spki_der, sizeof(rsa_spki_der) },
         { "EC SPKI", ec_spki_der, sizeof(ec_spki_der) },
+#ifdef WP_HAVE_DH
         { "DH PKCS#8", dh_pkcs8_der, sizeof(dh_pkcs8_der) },
+#endif
     };
     int err = 0;
     size_t i;
