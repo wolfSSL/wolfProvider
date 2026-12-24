@@ -97,6 +97,17 @@ jobs:
           path: mosquitto
           ref: ${{ matrix.mosquitto_ref }}
 
+      - name: Checkout OSP
+        uses: actions/checkout@v4
+        with:
+          repository: wolfssl/osp
+          path: osp
+          fetch-depth: 1
+      - run: |
+          cd mosquitto
+          PATCH=$($GITHUB_WORKSPACE/scripts/resolve-osp-patch.sh $GITHUB_WORKSPACE/osp mosquitto ${{ matrix.mosquitto_ref }} ${{ matrix.wolfssl_ref }} ${{ matrix.fips_ref == 'FIPS' && '--fips' || '' }})
+          patch -p1 < "$PATCH"
+
       - name: Build mosquitto
         working-directory: mosquitto
         run: |
